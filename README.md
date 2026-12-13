@@ -1,4 +1,4 @@
-# 🛡️ Nexus AI — Advanced Local AI & Security Engineering Workbench
+# 🛡️ Nexus AI - Advanced Local AI & Security Engineering Workbench
 
 [![React](https://img.shields.io/badge/React-19.2-61dafb.svg?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)

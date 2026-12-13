@@ -18,27 +18,43 @@ export class SemgrepAdapter implements ScannerAdapter {
     const findings: VulnerabilityFinding[] = [];
     const now = Date.now();
 
-    let sarif: any;
+    let sarif: {
+      runs?: Array<{
+        tool?: { driver?: { rules?: Array<{ id?: string; name?: string; shortDescription?: { text?: string }; properties?: { tags?: unknown[] }; help?: { text?: string; markdown?: string } }> } };
+        results?: Array<{
+          ruleId?: string;
+          level?: string;
+          message?: { text?: string };
+          locations?: Array<{ physicalLocation?: { artifactLocation?: { uri?: string }; region?: { startLine?: number; endLine?: number } } }>;
+        }>;
+      }>;
+    };
     try {
-      sarif = JSON.parse(content);
-    } catch (e: any) {
-      throw new Error(`Invalid SARIF JSON syntax: ${e.message}`);
+      sarif = JSON.parse(content) as typeof sarif;
+    } catch (e) {
+      throw new Error(`Invalid SARIF JSON syntax: ${e instanceof Error ? e.message : String(e)}`);
     }
 
     const runs = sarif.runs || [];
     for (const run of runs) {
-      // Map rule definitions
-      const ruleMap = new Map<string, any>();
-      const rules = run.tool?.driver?.rules || [];
+      interface SarifRuleDef {
+        id?: string;
+        name?: string;
+        shortDescription?: { text?: string };
+        properties?: { tags?: unknown[] };
+        help?: { text?: string; markdown?: string };
+      }
+      const ruleMap = new Map<string, SarifRuleDef>();
+      const rules = (run.tool?.driver?.rules || []) as SarifRuleDef[];
       for (const r of rules) {
-        ruleMap.set(r.id, r);
+        if (r.id) ruleMap.set(r.id, r);
       }
 
       const results = run.results || [];
       for (let i = 0; i < results.length; i++) {
         const res = results[i];
         const ruleId = res.ruleId || `semgrep-rule-${i + 1}`;
-        const ruleDef = ruleMap.get(ruleId) || {};
+        const ruleDef: SarifRuleDef = ruleMap.get(ruleId) || {};
         const title = ruleDef.shortDescription?.text || ruleDef.name || ruleId;
         const description = res.message?.text || ruleDef.help?.text || 'Semgrep identified potential vulnerability.';
 
@@ -94,6 +110,8 @@ export class SemgrepAdapter implements ScannerAdapter {
           description: `${description}\n\nFile Location: \`${filePath}:${lineStart}\``,
           remediation: ruleDef.help?.markdown || 'Apply defensive coding practices and parameterize inputs.',
           status: 'open',
+          verificationStatus: 'heuristic',
+          sourceTool: 'semgrep',
         };
         findings.push(finding);
 

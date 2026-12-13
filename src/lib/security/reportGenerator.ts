@@ -1,5 +1,25 @@
 import type { VAPTReport, VulnerabilityFinding } from '../../types';
 import { getNexusReportMarkSvg } from '../../components/common/NexusLogo';
+import { pickAllowedToken, sanitizeHttpUrl } from './urlSanitizer';
+import { resolveVerificationStatus } from './verificationStatus';
+
+const VALID_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
+const VALID_STATUSES = [
+  'open',
+  'triaged',
+  'remediated',
+  'verified',
+  'false_positive',
+  'fixed',
+  'inconclusive',
+] as const;
+
+function escapeMarkdownInline(raw: string): string {
+  return String(raw || '')
+    .replace(/\|/g, '\\|')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+}
 
 export function generateMarkdownReport(report: VAPTReport): string {
   const criticalCount = report.findings.filter((f) => f.severity === 'critical').length;
@@ -8,13 +28,13 @@ export function generateMarkdownReport(report: VAPTReport): string {
   const lowCount = report.findings.filter((f) => f.severity === 'low').length;
   const infoCount = report.findings.filter((f) => f.severity === 'info').length;
 
-  let md = `# ${report.title}
-**Client:** ${report.clientName || 'Confidential Client'}  
-**Assessment Type:** ${report.assessmentType.toUpperCase()} Penetration Test  
-**Lead Tester:** ${report.leadTester || 'Nexus Security AI'}  
-**Assessment Period:** ${report.startDate || 'N/A'} - ${report.endDate || 'N/A'}  
-**Target Scope:** \`${report.targetScope || 'All In-Scope Assets'}\`  
-**Report Date:** ${new Date(report.createdAt).toLocaleDateString()}  
+  let md = `# ${escapeMarkdownInline(report.title) || 'Vulnerability Assessment & Penetration Testing Report'}
+**Client:** ${escapeMarkdownInline(report.clientName) || 'Confidential Client'}  
+**Assessment Type:** ${(report.assessmentType || 'web').toUpperCase()} Penetration Test  
+**Lead Tester:** ${escapeMarkdownInline(report.leadTester) || 'Nexus Security AI'}  
+**Assessment Period:** ${escapeMarkdownInline(report.startDate) || 'N/A'} - ${escapeMarkdownInline(report.endDate) || 'N/A'}  
+**Target Scope:** \`${escapeMarkdownInline(report.targetScope) || 'All In-Scope Assets'}\`  
+**Report Date:** ${new Date(report.createdAt || Date.now()).toLocaleDateString()}  
 
 ---
 
@@ -43,12 +63,13 @@ ${report.methodology || 'This assessment adhered to the OWASP Web Security Testi
 `;
 
   report.findings.forEach((f, idx) => {
-    md += `### ${idx + 1}. [${f.severity.toUpperCase()}] ${f.title}
+    md += `### ${idx + 1}. [${f.severity.toUpperCase()}] ${escapeMarkdownInline(f.title)}
 
-- **Finding ID:** \`${f.id}\`
-- **Severity:** **${f.severity.toUpperCase()}** ${f.cvss ? `(CVSS ${f.cvss.score} • \`${f.cvss.vectorString}\`)` : ''}
-- **Vulnerability Classification:** ${f.cweId || 'N/A'} ${f.owaspCategory ? `• ${f.owaspCategory}` : ''}
-- **Affected Asset/Endpoint:** \`${f.targetEndpoint || f.file || 'General Environment'}\`
+- **Finding ID:** \`${escapeMarkdownInline(f.id)}\`
+- **Severity:** **${f.severity.toUpperCase()}** ${f.cvss ? `(CVSS ${f.cvss.score} • \`${escapeMarkdownInline(f.cvss.vectorString)}\`)` : ''}
+- **Verification Status:** \`${resolveVerificationStatus(f).toUpperCase()}\`${f.sourceTool ? ` (Source: ${escapeMarkdownInline(f.sourceTool)})` : ''}
+- **Vulnerability Classification:** ${escapeMarkdownInline(f.cweId || '') || 'N/A'} ${f.owaspCategory ? `• ${escapeMarkdownInline(f.owaspCategory)}` : ''}
+- **Affected Asset/Endpoint:** \`${escapeMarkdownInline(f.targetEndpoint || f.file || '') || 'General Environment'}\`
 - **Remediation Status:** \`${(f.status || 'open').toUpperCase()}\`
 
 #### Vulnerability Description & Risk
@@ -89,7 +110,13 @@ ${f.evidenceHashes.map((h) => `- \`${h}\``).join('\n')}
 
     if (f.references && f.references.length > 0) {
       md += `#### References
-${f.references.map((r) => `- [${r}](${r})`).join('\n')}
+${f.references
+  .map((r) => {
+    const safeRef = sanitizeHttpUrl(r);
+    const label = escapeMarkdownInline(r).replace(/\[|\]/g, '');
+    return safeRef ? `- [${label}](${safeRef})` : `- \`${label}\``;
+  })
+  .join('\n')}
 
 `;
     }
@@ -114,6 +141,7 @@ ${finding.title}
 ## Weakness Classification
 - **CWE:** ${finding.cweId || 'CWE-200'}
 - **OWASP:** ${finding.owaspCategory || 'OWASP Top 10'}
+- **Verification Status:** \`${resolveVerificationStatus(finding).toUpperCase()}\`
 - **CVSS v3.1:** ${finding.cvss ? `${finding.cvss.score} (${finding.cvss.vectorString})` : 'N/A'}
 
 ## Summary
@@ -152,14 +180,18 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
 
   const findingsHTML = report.findings
     .map(
-      (f, idx) => `
-    <div class="finding-card finding-${f.severity}">
+      (f, idx) => {
+        const safeSeverity = pickAllowedToken(f.severity, VALID_SEVERITIES, 'info');
+        const safeStatus = pickAllowedToken(f.status, VALID_STATUSES, 'open');
+        const safeCvssSeverity = pickAllowedToken(f.cvss?.severity, VALID_SEVERITIES, 'info');
+        return `
+    <div class="finding-card finding-${safeSeverity}">
       <div class="finding-card-header">
         <div class="finding-title-group">
           <span class="finding-number">#${idx + 1}</span>
           <h3 class="finding-title">${escapeHtml(f.title)}</h3>
         </div>
-        <span class="severity-pill pill-${f.severity}">${f.severity.toUpperCase()}</span>
+        <span class="severity-pill pill-${safeSeverity}">${safeSeverity.toUpperCase()}</span>
       </div>
 
       <div class="finding-meta-grid">
@@ -177,20 +209,24 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
         </div>
         <div class="meta-item">
           <span class="meta-label">Remediation Status:</span>
-          <span class="meta-value status-badge status-${f.status || 'open'}">${(f.status || 'OPEN').toUpperCase()}</span>
+          <span class="meta-value status-badge status-${safeStatus}">${safeStatus.toUpperCase()}</span>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Verification Status:</span>
+          <span class="meta-value"><code>${escapeHtml(resolveVerificationStatus(f).toUpperCase())}</code>${f.sourceTool ? ` (${escapeHtml(f.sourceTool)})` : ''}</span>
         </div>
       </div>
 
       ${
         f.cvss
           ? `
-      <div class="cvss-banner cvss-${f.cvss.severity}">
+      <div class="cvss-banner cvss-${safeCvssSeverity}">
         <div class="cvss-score-circle">
-          <span class="cvss-score-num">${f.cvss.score}</span>
-          <span class="cvss-score-label">${f.cvss.severity.toUpperCase()}</span>
+          <span class="cvss-score-num">${escapeHtml(String(f.cvss.score))}</span>
+          <span class="cvss-score-label">${safeCvssSeverity.toUpperCase()}</span>
         </div>
         <div class="cvss-vector-info">
-          <span class="cvss-vtitle">CVSS v3.1 Base Metric Vector</span>
+          <span class="cvss-vtitle">CVSS v${f.cvss.version === '4.0' ? '4.0' : '3.1'} Base Metric Vector</span>
           <code class="cvss-vector-str">${escapeHtml(f.cvss.vectorString)}</code>
         </div>
       </div>
@@ -261,14 +297,22 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
       <div class="finding-section">
         <h4 class="section-subtitle">6. References & Documentation</h4>
         <ul class="ref-list">
-          ${f.references.map((r) => `<li><a href="${escapeHtml(r)}" target="_blank">${escapeHtml(r)}</a></li>`).join('')}
+          ${f.references
+            .map((r) => {
+              const safeHref = sanitizeHttpUrl(r);
+              return safeHref
+                ? `<li><a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r)}</a></li>`
+                : `<li><code>${escapeHtml(r)}</code></li>`;
+            })
+            .join('')}
         </ul>
       </div>
       `
           : ''
       }
     </div>
-  `
+  `;
+      }
     )
     .join('\n');
 
@@ -277,6 +321,7 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
   <title>${escapeHtml(report.title)} - Security Assessment Report</title>
   <style>
     :root {
@@ -667,16 +712,16 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
     <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-muted);">
       🔒 Executive VAPT Security Report
     </div>
-    <button class="print-btn" onclick="window.print()">
-      🖨️ Print / Save as PDF
-    </button>
+    <span style="font-size: 0.78rem; color: var(--text-muted);">
+      Press Ctrl+P / Cmd+P to Print or Save as PDF
+    </span>
   </div>
 
   <div class="report-wrapper">
     <!-- Header Cover -->
     <div class="report-header">
       <span class="report-brand" style="display:inline-flex;align-items:center;gap:8px;">${getNexusReportMarkSvg(18)}<span>NEXUS AI SECURITY AUDIT</span></span>
-      <h1 class="report-main-title">${escapeHtml(report.title)}</h1>
+      <h1 class="report-main-title">${escapeHtml(report.title || 'Vulnerability Assessment & Penetration Testing Report')}</h1>
       <span class="report-confidential-pill">STRICTLY CONFIDENTIAL</span>
     </div>
 
@@ -688,7 +733,7 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
       </div>
       <div class="meta-box">
         <span class="meta-box-label">Assessment Type</span>
-        <span class="meta-box-val">${escapeHtml(report.assessmentType.toUpperCase())} Pentest</span>
+        <span class="meta-box-val">${escapeHtml((report.assessmentType || 'web').toUpperCase())} Pentest</span>
       </div>
       <div class="meta-box">
         <span class="meta-box-label">Lead Auditor</span>
@@ -700,7 +745,7 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
       </div>
       <div class="meta-box">
         <span class="meta-box-label">Report Date</span>
-        <span class="meta-box-val">${new Date(report.createdAt).toLocaleDateString()}</span>
+        <span class="meta-box-val">${new Date(report.createdAt || Date.now()).toLocaleDateString()}</span>
       </div>
     </div>
 
@@ -753,15 +798,19 @@ export function generateHTMLReport(report: VAPTReport, theme: 'dark' | 'light' =
           <tbody>
             ${report.findings
               .map(
-                (f) => `
+                (f) => {
+                  const rowSeverity = pickAllowedToken(f.severity, VALID_SEVERITIES, 'info');
+                  const rowStatus = pickAllowedToken(f.status, VALID_STATUSES, 'open');
+                  return `
               <tr>
                 <td><code>${escapeHtml(f.id)}</code></td>
                 <td><strong>${escapeHtml(f.title)}</strong></td>
-                <td><span class="severity-pill pill-${f.severity}">${f.severity.toUpperCase()}</span></td>
-                <td>${f.cvss ? `<strong>${f.cvss.score}</strong>` : 'N/A'}</td>
-                <td><span class="status-badge status-${f.status || 'open'}">${(f.status || 'OPEN').toUpperCase()}</span></td>
+                <td><span class="severity-pill pill-${rowSeverity}">${rowSeverity.toUpperCase()}</span></td>
+                <td>${f.cvss ? `<strong>${escapeHtml(String(f.cvss.score))}</strong>` : 'N/A'}</td>
+                <td><span class="status-badge status-${rowStatus}">${rowStatus.toUpperCase()}</span></td>
               </tr>
-            `
+            `;
+                }
               )
               .join('')}
           </tbody>

@@ -3,7 +3,6 @@ import type {
   ScopeItem,
   ReconAsset,
   SecurityTab,
-  CVSSMetrics,
 } from '../../types';
 
 export interface SecurityEventMap {
@@ -57,11 +56,13 @@ export interface SecurityEventMap {
   // SAST Code Auditor
   'audit:load-code': { code: string; language?: string };
 
-  // Project & Workspace Context
+  // Engagement bundle import/sync
+  'engagement:imported': { projectId: string };
   'project:switched': { projectId: string; previousProjectId?: string };
 
   // Shell-level routing (formerly raw window CustomEvents)
   'open-security': { tab?: SecurityTab; code?: string; input?: string };
+  'open-arena': void;
   'open-ingest': void;
   'open-quick-hud': { query?: string } | void;
 

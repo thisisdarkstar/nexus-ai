@@ -30,11 +30,11 @@ describe('Context Window & Ollama num_ctx Configuration', () => {
   });
 
   it('passes configured num_ctx in options for Ollama/local endpoints', async () => {
-    let capturedBody: any = null;
+    let capturedBody = null as { options?: { num_ctx?: number }; messages?: Array<{ role: string; content: string }> } | null;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       if (init && init.body) {
-        capturedBody = JSON.parse(init.body as string);
+        capturedBody = JSON.parse(init.body as string) as typeof capturedBody;
       }
       return new Response(
         'data: {"choices":[{"delta":{"content":"Hello world"}}]}\n\ndata: [DONE]\n\n',
@@ -56,17 +56,17 @@ describe('Context Window & Ollama num_ctx Configuration', () => {
     }
 
     expect(capturedBody).not.toBeNull();
-    expect(capturedBody.options).toBeDefined();
-    expect(capturedBody.options.num_ctx).toBe(16384);
+    expect(capturedBody?.options).toBeDefined();
+    expect(capturedBody?.options?.num_ctx).toBe(16384);
     expect(chunks.join('')).toContain('Hello world');
   });
 
   it('applies sliding window pruning when message history exceeds context budget', async () => {
-    let capturedBody: any = null;
+    let capturedBody = null as { messages: Array<{ role: string; content: string }> } | null;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       if (init && init.body) {
-        capturedBody = JSON.parse(init.body as string);
+        capturedBody = JSON.parse(init.body as string) as typeof capturedBody;
       }
       return new Response(
         'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n',
@@ -96,14 +96,14 @@ describe('Context Window & Ollama num_ctx Configuration', () => {
 
     expect(capturedBody).not.toBeNull();
     // System prompt must be preserved
-    expect(capturedBody.messages[0].role).toBe('system');
-    expect(capturedBody.messages[0].content).toBe('System instructions');
+    expect(capturedBody!.messages[0].role).toBe('system');
+    expect(capturedBody!.messages[0].content).toBe('System instructions');
 
     // Total messages must be pruned, not all 10 + 1 messages
-    expect(capturedBody.messages.length).toBeLessThan(messages.length + 1);
+    expect(capturedBody!.messages.length).toBeLessThan(messages.length + 1);
 
     // Latest user message must always be retained
-    const lastMsg = capturedBody.messages[capturedBody.messages.length - 1];
+    const lastMsg = capturedBody!.messages[capturedBody!.messages.length - 1];
     expect(lastMsg.content).toContain('Message 9');
   });
 

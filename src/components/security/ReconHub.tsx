@@ -7,7 +7,6 @@ import {
   Copy,
   Check,
   Sparkles,
-  ExternalLink,
   Terminal,
   FileCode,
   Shield,
@@ -19,27 +18,20 @@ import {
   FolderUp,
   RefreshCw,
   Target,
-  AlertTriangle,
-  Layers,
-  ArrowRight,
   Key,
-  FileSearch,
-  Lock,
-  Plus,
   BookOpen,
   ChevronRight,
   ChevronDown,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
-import { parseSecurityArtifact } from '../../lib/security/artifactParsers';
+import { sanitizeHttpUrl } from '../../lib/security/urlSanitizer';
 import { ingestionService } from '../../services/IngestionService';
 import { correlationService } from '../../domain/intelligence/CorrelationService';
 import {
   extractFromJavaScript,
   SAMPLE_JS_BUNDLE,
   type ExtractedSecret,
-  type ExtractedEndpoint,
 } from '../../lib/security/jsExtractor';
 import type { ReconAsset, ScopeItem } from '../../types';
 import styles from './ReconHub.module.css';
@@ -729,15 +721,28 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
                     </div>
 
                     <div className={styles.assetUrlRow}>
-                      <a
-                        href={asset.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={styles.assetUrlLink}
-                        title="Open asset in browser"
-                      >
-                        {asset.url}
-                      </a>
+                      {(() => {
+                        const safeAssetUrl = sanitizeHttpUrl(asset.url);
+                        return safeAssetUrl ? (
+                          <a
+                            href={safeAssetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={styles.assetUrlLink}
+                            title="Open asset in browser"
+                          >
+                            {asset.url}
+                          </a>
+                        ) : (
+                          <span
+                            className={styles.assetUrlLink}
+                            title="Non-HTTP(S) or invalid URL blocked from external linking"
+                            style={{ cursor: 'default', textDecoration: 'none', opacity: 0.75 }}
+                          >
+                            {asset.url}
+                          </span>
+                        );
+                      })()}
                       <button
                         className={styles.btn}
                         style={{ padding: '0.15rem 0.4rem', fontSize: '0.68rem' }}

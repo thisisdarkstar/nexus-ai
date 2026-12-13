@@ -11,7 +11,6 @@ import {
   RotateCcw,
   Sparkles,
   Search,
-  BookOpen,
 } from 'lucide-react';
 import {
   encodeBase64,
@@ -25,6 +24,7 @@ import {
   calculateShannonEntropy,
   calculateHashes,
   parseJWT,
+  verifyJwtHmacSignature,
   defang,
   refang,
 } from '../../lib/security/transformers';
@@ -67,9 +67,11 @@ export default function DecoderHub({
     }
   });
 
-  useEffect(() => {
-    if (initialInput) setInput(initialInput);
-  }, [initialInput]);
+  const [prevInitialInput, setPrevInitialInput] = useState(initialInput);
+  if (initialInput && initialInput !== prevInitialInput) {
+    setPrevInitialInput(initialInput);
+    setInput(initialInput);
+  }
 
   useEffect(() => {
     try {
@@ -80,6 +82,13 @@ export default function DecoderHub({
   }, [input]);
   const [xorKey, setXorKey] = useState('0x5A');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [jwtSecret, setJwtSecret] = useState('');
+  const [jwtVerifyStatus, setJwtVerifyStatus] = useState<{ valid: boolean; reason: string } | null>(null);
+
+  const handleVerifyJwtSecret = async () => {
+    const res = await verifyJwtHmacSignature(input, jwtSecret);
+    setJwtVerifyStatus(res);
+  };
 
   const copyToClipboard = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -451,6 +460,43 @@ Please suggest:
                   <span className={styles.inputLabel}>Payload (Claims & Scope)</span>
                   <pre className={styles.jsonBox}>{JSON.stringify(jwt.payload, null, 2)}</pre>
                 </div>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  marginTop: '0.6rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <input
+                  type="password"
+                  className={styles.keyInput}
+                  style={{ width: '240px', maxWidth: '100%' }}
+                  placeholder="Candidate HMAC secret (HS256/384/512)…"
+                  value={jwtSecret}
+                  onChange={(e) => {
+                    setJwtSecret(e.target.value);
+                    setJwtVerifyStatus(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className={styles.btn}
+                  onClick={() => void handleVerifyJwtSecret()}
+                >
+                  <Key size={12} /> Verify HMAC Signature
+                </button>
+                {jwtVerifyStatus && (
+                  <span
+                    className={`${styles.cardBadge} ${
+                      jwtVerifyStatus.valid ? styles.badgeSafe : styles.badgeWarning
+                    }`}
+                  >
+                    {jwtVerifyStatus.reason}
+                  </span>
+                )}
               </div>
               {onSendToSandbox && (
                 <div className={styles.actionRow} style={{ marginTop: '0.5rem' }}>

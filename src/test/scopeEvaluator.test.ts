@@ -88,4 +88,31 @@ describe('ScopeEvaluator Service', () => {
     // Outside 10.50.0.0/16
     expect(evaluator.evaluate('10.51.0.1').inScope).toBe(false);
   });
+
+  it('fails closed when scope is empty, contains only exclusion rules, or receives invalid CIDRs', () => {
+    expect(ScopeEvaluator.isTargetInScope('https://example.com', []).inScope).toBe(false);
+
+    const exclusionOnly: ScopeItem[] = [
+      {
+        id: 'ex-1',
+        target: 'bad.example.com',
+        type: 'domain',
+        inScope: false,
+        status: 'untested',
+      },
+    ];
+    expect(ScopeEvaluator.isTargetInScope('https://example.com', exclusionOnly).inScope).toBe(false);
+
+    const badCidr: ScopeItem[] = [
+      {
+        id: 'ip-1',
+        target: '999.0.0.1/24',
+        type: 'ip_range',
+        inScope: true,
+        status: 'untested',
+      },
+    ];
+    expect(ScopeEvaluator.isTargetInScope('not-an-ip', badCidr).inScope).toBe(false);
+    expect(ScopeEvaluator.isTargetInScope('192.168.1.1', badCidr).inScope).toBe(false);
+  });
 });

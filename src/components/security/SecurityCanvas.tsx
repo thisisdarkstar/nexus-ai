@@ -81,7 +81,6 @@ export default function SecurityCanvas({
     }
   };
 
-  const [category, setCategory] = useState<TabCategory>('all');
   const [sandboxCode, setSandboxCode] = useState<string | undefined>(undefined);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -92,14 +91,9 @@ export default function SecurityCanvas({
   // Lazy-mount each security module on first visit and keep it mounted so
   // background scans, drafts, Wasm runtime state, and scroll positions persist.
   const [visitedTabs, setVisitedTabs] = useState<Set<SecurityTab>>(() => new Set([activeTab]));
-  useEffect(() => {
-    setVisitedTabs((prev) => {
-      if (prev.has(activeTab)) return prev;
-      const next = new Set(prev);
-      next.add(activeTab);
-      return next;
-    });
-  }, [activeTab]);
+  if (!visitedTabs.has(activeTab)) {
+    setVisitedTabs((prev) => new Set(prev).add(activeTab));
+  }
 
   const activeTabInfo = SECURITY_TABS.find((t) => t.id === activeTab);
   const ActiveIcon = activeTabInfo?.icon || SECURITY_TABS[0].icon;
@@ -122,11 +116,10 @@ export default function SecurityCanvas({
 
   useEffect(() => {
     if (dropdownOpen) {
-      setSearchQuery('');
-      setModalCategory('all');
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         searchInputRef.current?.focus();
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [dropdownOpen]);
 
@@ -184,7 +177,12 @@ export default function SecurityCanvas({
       case 'knowledge_base':
         return <KnowledgeBase onSendToAI={onSendToAI} />;
       case 'sandbox':
-        return <SandboxTerminal initialCode={sandboxCode} onSendToAI={onSendToAI} />;
+        return (
+          <SandboxTerminal
+            initialCode={sandboxCode || (activeTab === 'sandbox' ? initialCode : undefined)}
+            onSendToAI={onSendToAI}
+          />
+        );
       case 'decoders':
         return (
           <DecoderHub
@@ -196,7 +194,12 @@ export default function SecurityCanvas({
       case 'threat_studio':
         return <DetectionStudio onSendToAI={onSendToAI} />;
       case 'reports':
-        return <ReportStudio onSendToAI={onSendToAI} />;
+        return (
+          <ReportStudio
+            initialCode={activeTab === 'reports' ? initialCode : undefined}
+            onSendToAI={onSendToAI}
+          />
+        );
       case 'scope':
         return <ScopeManager onSendToAI={onSendToAI} />;
       case 'checklists':
@@ -229,7 +232,15 @@ export default function SecurityCanvas({
           <button
             type="button"
             className={`${styles.toolDropdownTrigger} ${dropdownOpen ? styles.toolDropdownTriggerOpen : ''}`}
-            onClick={() => setDropdownOpen((prev) => !prev)}
+            onClick={() =>
+              setDropdownOpen((prev) => {
+                if (!prev) {
+                  setSearchQuery('');
+                  setModalCategory('all');
+                }
+                return !prev;
+              })
+            }
             title="Open Security Modules Menu (Browse All 17 Tools)"
             aria-label="Select security tool"
             aria-expanded={dropdownOpen}

@@ -247,9 +247,7 @@ export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
               <button
                 className={styles.btn}
                 style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
-                onClick={() =>
-                  setRuleCode(activeTab === 'yara' ? SAMPLE_YARA : SAMPLE_SIGMA)
-                }
+                onClick={handleResetCurrent}
               >
                 <RotateCcw size={11} /> Reset
               </button>

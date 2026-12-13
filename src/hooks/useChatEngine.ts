@@ -4,6 +4,7 @@ import { providerManager } from '../lib/providers/ProviderManager';
 import { estimateTokens } from '../lib/tokens';
 import { useUndoRedo } from '../lib/useUndoRedo';
 import { vaultStore } from '../lib/rag/vaultStore';
+import { securityContextBuilder } from '../lib/security/SecurityContextBuilder';
 import type {
   Message,
   Chat,
@@ -12,17 +13,75 @@ import type {
   VoiceOverlayState,
   ChatEngineReturn,
   CitationSource,
+  SecurityTab,
 } from '../types';
 
 interface UseChatEngineParams {
   currentChatId: string | null;
   setCurrentChatId: (id: string | null) => void;
   currentProjectId: string;
+  engagementName?: string;
+  activeSecurityTab?: SecurityTab;
+  includeEngagementContext?: boolean;
   settings: Settings;
   reloadChats: () => Promise<void>;
   voice: VoiceHook;
   setVoiceOverlay: (overlay: VoiceOverlayState) => void;
   onModelChange: (provider: string, model: string) => void;
+}
+
+async function buildGroundedSystemPrompt(params: {
+  baseSystemPrompt: string;
+  queryText: string;
+  projectId: string;
+  engagementName?: string;
+  activeSecurityTab?: SecurityTab;
+  includeEngagementContext?: boolean;
+  contextWindow?: number;
+}): Promise<{ effectiveSystemPrompt: string; retrievedCitations: CitationSource[] }> {
+  const ragMatches = params.queryText ? vaultStore.search(params.queryText, 4) : [];
+  const retrievedCitations: CitationSource[] = ragMatches.map((m) => ({
+    id: m.id,
+    docId: m.docId,
+    docName: m.docName,
+    chunkIndex: m.chunkIndex,
+    totalChunks: m.totalChunks,
+    score: m.score,
+    excerpt: m.text,
+  }));
+
+  let effectiveSystemPrompt = params.baseSystemPrompt;
+
+  if (params.includeEngagementContext !== false) {
+    try {
+      const ctxBudget = Math.min(1200, Math.floor((params.contextWindow || 16384) * 0.15));
+      const { promptBlock } = await securityContextBuilder.buildContextBlock({
+        projectId: params.projectId,
+        engagementName: params.engagementName,
+        activeTab: params.activeSecurityTab || 'dashboard',
+        maxTokens: ctxBudget,
+      });
+      effectiveSystemPrompt = effectiveSystemPrompt
+        ? `${effectiveSystemPrompt}\n\n${promptBlock}`
+        : promptBlock;
+    } catch {
+      // Context injection must never abort chat inference
+    }
+  }
+
+  if (ragMatches.length > 0) {
+    effectiveSystemPrompt +=
+      `\n\n=== KNOWLEDGE VAULT GROUND TRUTH (${ragMatches.length} Relevant Local Document Excerpts) ===\n` +
+      ragMatches
+        .map(
+          (m, idx) =>
+            `[Source ${idx + 1}: ${m.docName} (Section §${m.chunkIndex + 1})]\n${m.text}`
+        )
+        .join('\n\n') +
+      `\n=== END KNOWLEDGE VAULT GROUND TRUTH ===\nInstructions: Ground your response in the local documents provided above. When citing findings, use reference citations like [Source: ${ragMatches.map((m) => m.docName).join(', ')}].`;
+  }
+
+  return { effectiveSystemPrompt, retrievedCitations };
 }
 
 /**
@@ -51,6 +110,9 @@ export function useChatEngine({
   currentChatId,
   setCurrentChatId,
   currentProjectId,
+  engagementName,
+  activeSecurityTab,
+  includeEngagementContext = true,
   settings,
   reloadChats,
   voice,
@@ -88,6 +150,8 @@ export function useChatEngine({
   const flushPendingRef = useRef<(() => void) | null>(null);
   const skipNextLoadRef = useRef(false);
   const currentChatIdRef = useRef<string | null>(currentChatId);
+  const currentProjectIdRef = useRef<string>(currentProjectId);
+  const prevProjectIdRef = useRef<string>(currentProjectId);
   const messagesRef = useRef<Message[]>(messages);
 
   useEffect(() => {
@@ -97,6 +161,26 @@ export function useChatEngine({
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    currentProjectIdRef.current = currentProjectId;
+    if (prevProjectIdRef.current === currentProjectId) return;
+    prevProjectIdRef.current = currentProjectId;
+
+    // Persist any in-flight answer under the previous engagement before
+    // cancelling the active stream and discarding cross-engagement queues.
+    flushPendingRef.current?.();
+    flushPendingRef.current = null;
+    stopRef.current = true;
+    abortRef.current?.abort();
+    queuedPromptsRef.current = [];
+    setHasQueuedPrompt(false);
+    setQueuedPromptDisplay('');
+    setIsGenerating(false);
+    setMessages([]);
+    setTitle('New Conversation');
+    setChatSystemPrompt('');
+  }, [currentProjectId]);
 
   // Streaming is debounced to IndexedDB. Flush the in-flight response when the
   // tab is hidden or closed so a partial answer is never lost.
@@ -140,6 +224,53 @@ export function useChatEngine({
     loadChat();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentChatId]);
+
+  const handleRegenerateTitle = async (
+    currentMessages: Message[],
+    targetChatId?: string,
+    force = false
+  ) => {
+    if (currentMessages.length < 2 || (!force && isGenerating)) return;
+    const requestProjectId = currentProjectIdRef.current;
+    const snippet = currentMessages
+      .slice(0, 4)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.slice(0, 200)}`)
+      .join('\n');
+    const titleMessages: Message[] = [
+      {
+        role: 'user',
+        content: `Generate a short, concise title (4-8 words) for this conversation. Reply with ONLY the title, no quotes, no extra text:\n\n${snippet}`,
+      },
+    ];
+    try {
+      const provider = providerManager.getProvider();
+      if (!provider) return;
+      let generated = '';
+      const stream = provider.streamPrompt(titleMessages, 'You generate concise chat titles.', null, {
+        temperature: 0.3,
+        maxTokens: 30,
+        endpointId: settings.activeEndpointId,
+      });
+      for await (const delta of stream) {
+        generated += delta;
+      }
+      const newTitle = generated.replace(/["'\n]/g, '').trim();
+      if (newTitle && newTitle.length > 2 && newTitle.length < 60) {
+        if (requestProjectId === currentProjectIdRef.current) {
+          setTitle(newTitle);
+        }
+        const chatId = targetChatId ?? currentChatId;
+        if (chatId) {
+          const updated = await db.updateChatTitle(chatId, newTitle).catch(() => false);
+          if (updated) {
+            reloadChats();
+          }
+        }
+      }
+    } catch {
+      // silently fail - title stays as-is
+    }
+  };
 
   const handleExportChat = () => {
     if (!messages.length) return;
@@ -185,6 +316,11 @@ export function useChatEngine({
     const originalProviderId = providerManager.currentProviderId;
     const openai = providerManager.providers['openai'] as unknown as { model: string } | undefined;
     const originalOpenAIModel = openai?.model;
+    const effectiveProvider = retryProvider || settings.provider;
+    const effectiveModel =
+      retryModel || (effectiveProvider === 'openai' ? settings.openaiModel : 'Gemini Nano');
+    const sessionChatId = currentChatId;
+    const sessionProjectId = currentProjectId || 'default';
 
     if (retryProvider) {
       providerManager.setProvider(retryProvider);
@@ -197,31 +333,17 @@ export function useChatEngine({
     undoRedo.pushSnapshot(messages);
     const oldMsg = messages[index];
 
-    // Check for Knowledge Vault RAG matches for the prompt being regenerated
+    // Build engagement telemetry context + Knowledge Vault RAG grounding
     const lastUserPrompt = history[history.length - 1]?.content || '';
-    const ragMatches = lastUserPrompt ? vaultStore.search(lastUserPrompt, 4) : [];
-    const retrievedCitations: CitationSource[] = ragMatches.map((m) => ({
-      id: m.id,
-      docId: m.docId,
-      docName: m.docName,
-      chunkIndex: m.chunkIndex,
-      totalChunks: m.totalChunks,
-      score: m.score,
-      excerpt: m.text,
-    }));
-
-    let effectiveSystemPrompt = chatSystemPrompt.trim() || settings.systemPrompt;
-    if (ragMatches.length > 0) {
-      effectiveSystemPrompt +=
-        `\n\n=== KNOWLEDGE VAULT GROUND TRUTH (${ragMatches.length} Relevant Local Document Excerpts) ===\n` +
-        ragMatches
-          .map(
-            (m, idx) =>
-              `[Source ${idx + 1}: ${m.docName} (Section §${m.chunkIndex + 1})]\n${m.text}`
-          )
-          .join('\n\n') +
-        `\n=== END KNOWLEDGE VAULT GROUND TRUTH ===\nInstructions: Ground your response in the local documents provided above. When citing findings, use reference citations like [Source: ${ragMatches.map((m) => m.docName).join(', ')}].`;
-    }
+    const { effectiveSystemPrompt, retrievedCitations } = await buildGroundedSystemPrompt({
+      baseSystemPrompt: chatSystemPrompt.trim() || settings.systemPrompt,
+      queryText: lastUserPrompt,
+      projectId: sessionProjectId,
+      engagementName,
+      activeSecurityTab,
+      includeEngagementContext,
+      contextWindow: settings.contextWindow,
+    });
 
     const providerOptions = {
       temperature: settings.temperature,
@@ -230,6 +352,8 @@ export function useChatEngine({
       topP: settings.topP,
       topK: settings.topK,
       repeatPenalty: settings.repeatPenalty,
+      endpointId: retryModel ? undefined : settings.activeEndpointId,
+      ...(retryProvider === 'openai' && retryModel ? { model: retryModel } : {}),
     };
     setIsGenerating(true);
     stopRef.current = false;
@@ -239,13 +363,18 @@ export function useChatEngine({
 
     const existingBranches = oldMsg.branches || [];
     const branchIndex = existingBranches.length;
-    const newBranch: Message = { ...oldMsg, branches: undefined, branchIndex: undefined };
+    const archivedHead: Message = {
+      ...(oldMsg.headSnapshot ?? oldMsg),
+      branches: undefined,
+      branchIndex: undefined,
+      headSnapshot: undefined,
+    };
     const placeholderAi: Message = {
       role: 'ai',
       content: '',
       thinkingStartedAt: startTime,
       thinkingTime: undefined,
-      branches: [...existingBranches, newBranch],
+      branches: [...existingBranches, archivedHead],
       branchIndex: branchIndex + 1,
       citations: retrievedCitations.length > 0 ? retrievedCitations : undefined,
     };
@@ -255,15 +384,15 @@ export function useChatEngine({
     let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
 
     flushPendingRef.current = () => {
-      if (!accumulated || !currentChatId) return;
+      if (!accumulated || !sessionChatId) return;
       void db.saveChat({
-        id: currentChatId,
-        workspaceId: currentProjectId || 'default',
+        id: sessionChatId,
+        workspaceId: sessionProjectId,
         title,
         messages: [...history, { ...placeholderAi, thinkingStartedAt: undefined, thinkingTime: thinkingTracker.finalize(accumulated), content: accumulated }],
         systemPrompt: chatSystemPrompt,
-        provider: settings.provider,
-        model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
+        provider: effectiveProvider,
+        model: effectiveModel,
         updatedAt: Date.now(),
       } as Chat).catch(() => {});
     };
@@ -281,29 +410,31 @@ export function useChatEngine({
         if (stopRef.current) break;
         accumulated += delta;
         const recordedThinkingTime = thinkingTracker.onDelta(accumulated);
-        setMessages((prev) => {
-          const newMsgs = [...prev];
-          const last = newMsgs[newMsgs.length - 1];
-          if (last) {
-            newMsgs[newMsgs.length - 1] = {
-              ...last,
-              content: accumulated,
-              ...(recordedThinkingTime ? { thinkingTime: recordedThinkingTime } : {}),
-            };
-          }
-          return newMsgs;
-        });
+        if (currentProjectIdRef.current === sessionProjectId) {
+          setMessages((prev) => {
+            const newMsgs = [...prev];
+            const last = newMsgs[newMsgs.length - 1];
+            if (last) {
+              newMsgs[newMsgs.length - 1] = {
+                ...last,
+                content: accumulated,
+                ...(recordedThinkingTime ? { thinkingTime: recordedThinkingTime } : {}),
+              };
+            }
+            return newMsgs;
+          });
+        }
         clearTimeout(autosaveTimer);
         autosaveTimer = setTimeout(() => {
-          if (accumulated && currentChatId) {
+          if (accumulated && sessionChatId) {
             db.saveChat({
-              id: currentChatId,
-              workspaceId: currentProjectId || 'default',
+              id: sessionChatId,
+              workspaceId: sessionProjectId,
               title,
               messages: [...history, { ...placeholderAi, thinkingStartedAt: undefined, thinkingTime: thinkingTracker.finalize(accumulated), content: accumulated }],
               systemPrompt: chatSystemPrompt,
-              provider: settings.provider,
-              model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
+              provider: effectiveProvider,
+              model: effectiveModel,
               updatedAt: Date.now(),
             } as Chat).catch((err) => console.error('Autosave failed:', err));
           }
@@ -312,14 +443,16 @@ export function useChatEngine({
     } catch (e) {
       if (e instanceof Error && e.name !== 'AbortError') {
         accumulated = e.message;
-        setMessages((prev) => {
-          const newMsgs = [...prev];
-          const last = newMsgs[newMsgs.length - 1];
-          if (last) {
-            newMsgs[newMsgs.length - 1] = { ...last, content: accumulated, error: true };
-          }
-          return newMsgs;
-        });
+        if (currentProjectIdRef.current === sessionProjectId) {
+          setMessages((prev) => {
+            const newMsgs = [...prev];
+            const last = newMsgs[newMsgs.length - 1];
+            if (last) {
+              newMsgs[newMsgs.length - 1] = { ...last, content: accumulated, error: true };
+            }
+            return newMsgs;
+          });
+        }
       }
     } finally {
       clearTimeout(autosaveTimer);
@@ -347,20 +480,27 @@ export function useChatEngine({
           createdAt: Date.now(),
         },
       ];
-      messagesRef.current = finalMessages;
-      setMessages(finalMessages);
-      setIsGenerating(false);
-      if (currentChatId) {
-        db.saveChat({
-          id: currentChatId,
-          workspaceId: currentProjectId || 'default',
-          title,
-          messages: finalMessages,
-          systemPrompt: chatSystemPrompt,
-          provider: settings.provider,
-          model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
-          updatedAt: Date.now(),
-        } as Chat).then(() => reloadChats()).catch((err) => console.error('Failed to save chat:', err));
+      if (currentProjectIdRef.current === sessionProjectId) {
+        messagesRef.current = finalMessages;
+        setMessages(finalMessages);
+        setIsGenerating(false);
+      }
+      if (sessionChatId) {
+        try {
+          await db.saveChat({
+            id: sessionChatId,
+            workspaceId: sessionProjectId,
+            title,
+            messages: finalMessages,
+            systemPrompt: chatSystemPrompt,
+            provider: effectiveProvider,
+            model: effectiveModel,
+            updatedAt: Date.now(),
+          } as Chat);
+          await reloadChats();
+        } catch (err) {
+          console.error('Failed to save chat:', err);
+        }
       }
     }
   };
@@ -390,6 +530,7 @@ export function useChatEngine({
     const startTime = Date.now();
 
     let sessionChatId = currentChatIdRef.current;
+    const sessionProjectId = currentProjectId || 'default';
     let isNewChat = false;
     if (!sessionChatId) {
       sessionChatId = Date.now().toString();
@@ -397,30 +538,16 @@ export function useChatEngine({
       isNewChat = true;
     }
 
-    // Query Knowledge Vault for relevant context snippets
-    const ragMatches = vaultStore.search(text, 4);
-    const retrievedCitations: CitationSource[] = ragMatches.map((m) => ({
-      id: m.id,
-      docId: m.docId,
-      docName: m.docName,
-      chunkIndex: m.chunkIndex,
-      totalChunks: m.totalChunks,
-      score: m.score,
-      excerpt: m.text,
-    }));
-
-    let effectiveSystemPrompt = chatSystemPrompt.trim() || settings.systemPrompt;
-    if (ragMatches.length > 0) {
-      effectiveSystemPrompt +=
-        `\n\n=== KNOWLEDGE VAULT GROUND TRUTH (${ragMatches.length} Relevant Local Document Excerpts) ===\n` +
-        ragMatches
-          .map(
-            (m, idx) =>
-              `[Source ${idx + 1}: ${m.docName} (Section §${m.chunkIndex + 1})]\n${m.text}`
-          )
-          .join('\n\n') +
-        `\n=== END KNOWLEDGE VAULT GROUND TRUTH ===\nInstructions: Ground your response in the local documents provided above. When citing findings, use reference citations like [Source: ${ragMatches.map((m) => m.docName).join(', ')}].`;
-    }
+    // Build engagement telemetry context + Knowledge Vault RAG grounding
+    const { effectiveSystemPrompt, retrievedCitations } = await buildGroundedSystemPrompt({
+      baseSystemPrompt: chatSystemPrompt.trim() || settings.systemPrompt,
+      queryText: text,
+      projectId: sessionProjectId,
+      engagementName,
+      activeSecurityTab,
+      includeEngagementContext,
+      contextWindow: settings.contextWindow,
+    });
 
     const providerOptions = {
       temperature: settings.temperature,
@@ -429,6 +556,7 @@ export function useChatEngine({
       topP: settings.topP,
       topK: settings.topK,
       repeatPenalty: settings.repeatPenalty,
+      endpointId: settings.activeEndpointId,
     };
 
     const currentHistory = messagesRef.current;
@@ -459,7 +587,7 @@ export function useChatEngine({
       if (!accumulated) return;
       void db.saveChat({
         id: sessionChatId!,
-        workspaceId: currentProjectId || 'default',
+        workspaceId: sessionProjectId,
         title: chatTitle,
         messages: [...history, { role: 'ai', content: accumulated, thinkingTime: thinkingTracker.finalize(accumulated), citations: retrievedCitations.length > 0 ? retrievedCitations : undefined }],
         systemPrompt: chatSystemPrompt,
@@ -482,21 +610,23 @@ export function useChatEngine({
         if (stopRef.current) break;
         accumulated += delta;
         const recordedThinkingTime = thinkingTracker.onDelta(accumulated);
-        setMessages((prev) => {
-          const newMsgs = [...prev];
-          newMsgs[newMsgs.length - 1] = {
-            ...newMsgs[newMsgs.length - 1],
-            content: accumulated,
-            ...(recordedThinkingTime ? { thinkingTime: recordedThinkingTime } : {}),
-          };
-          return newMsgs;
-        });
+        if (currentProjectIdRef.current === sessionProjectId) {
+          setMessages((prev) => {
+            const newMsgs = [...prev];
+            newMsgs[newMsgs.length - 1] = {
+              ...newMsgs[newMsgs.length - 1],
+              content: accumulated,
+              ...(recordedThinkingTime ? { thinkingTime: recordedThinkingTime } : {}),
+            };
+            return newMsgs;
+          });
+        }
         clearTimeout(autosaveTimer);
         autosaveTimer = setTimeout(() => {
           if (accumulated) {
             db.saveChat({
               id: sessionChatId!,
-              workspaceId: currentProjectId || 'default',
+              workspaceId: sessionProjectId,
               title: chatTitle,
               messages: [...history, { role: 'ai', content: accumulated, thinkingTime: thinkingTracker.finalize(accumulated) }],
               systemPrompt: chatSystemPrompt,
@@ -510,11 +640,13 @@ export function useChatEngine({
     } catch (e) {
       if (e instanceof Error && e.name !== 'AbortError') {
         accumulated = e.message;
-        setMessages((prev) => {
-          const newMsgs = [...prev];
-          newMsgs[newMsgs.length - 1] = { ...newMsgs[newMsgs.length - 1], content: accumulated, error: true };
-          return newMsgs;
-        });
+        if (currentProjectIdRef.current === sessionProjectId) {
+          setMessages((prev) => {
+            const newMsgs = [...prev];
+            newMsgs[newMsgs.length - 1] = { ...newMsgs[newMsgs.length - 1], content: accumulated, error: true };
+            return newMsgs;
+          });
+        }
       }
     } finally {
       clearTimeout(autosaveTimer);
@@ -536,32 +668,40 @@ export function useChatEngine({
           citations: retrievedCitations.length > 0 ? retrievedCitations : undefined,
         },
       ];
-      messagesRef.current = finalMessages;
-      setMessages(finalMessages);
-      setIsGenerating(false);
+      const stillInSessionProject = currentProjectIdRef.current === sessionProjectId;
+      if (stillInSessionProject) {
+        messagesRef.current = finalMessages;
+        setMessages(finalMessages);
+        setIsGenerating(false);
 
-      if (isNewChat) {
-        skipNextLoadRef.current = true;
-        setCurrentChatId(sessionChatId);
+        if (isNewChat) {
+          skipNextLoadRef.current = true;
+          setCurrentChatId(sessionChatId);
+        }
       }
-      db.saveChat({
-        id: sessionChatId!,
-        workspaceId: currentProjectId || 'default',
-        title: chatTitle,
-        messages: finalMessages,
-        systemPrompt: chatSystemPrompt,
-        provider: settings.provider,
-        model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
-        updatedAt: Date.now(),
-      } as Chat).then(() => reloadChats()).catch((err) => console.error('Failed to save chat:', err));
+      try {
+        await db.saveChat({
+          id: sessionChatId!,
+          workspaceId: sessionProjectId,
+          title: chatTitle,
+          messages: finalMessages,
+          systemPrompt: chatSystemPrompt,
+          provider: settings.provider,
+          model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
+          updatedAt: Date.now(),
+        } as Chat);
+        await reloadChats();
+      } catch (err) {
+        console.error('Failed to save chat:', err);
+      }
 
-      if (finalMessages.length === 2) {
+      if (stillInSessionProject && finalMessages.length === 2) {
         // Pass the freshly-created id: `currentChatId` in this closure is still
         // null for a brand-new chat, so the generated title was never persisted.
-        handleRegenerateTitle(finalMessages, sessionChatId);
+        handleRegenerateTitle(finalMessages, sessionChatId, true);
       }
 
-      if (queuedPromptsRef.current.length > 0) {
+      if (stillInSessionProject && queuedPromptsRef.current.length > 0) {
         const nextPrompt = queuedPromptsRef.current.shift()!;
         const remaining = queuedPromptsRef.current.length;
         setHasQueuedPrompt(remaining > 0);
@@ -607,50 +747,6 @@ export function useChatEngine({
     setQueuedPromptDisplay('');
   };
 
-  const handleRegenerateTitle = async (
-    currentMessages: Message[],
-    targetChatId?: string
-  ) => {
-    if (currentMessages.length < 2 || isGenerating) return;
-    const snippet = currentMessages
-      .slice(0, 4)
-      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.slice(0, 200)}`)
-      .join('\n');
-    const titleMessages: Message[] = [
-      {
-        role: 'user',
-        content: `Generate a short, concise title (4-8 words) for this conversation. Reply with ONLY the title, no quotes, no extra text:\n\n${snippet}`,
-      },
-    ];
-    try {
-      const provider = providerManager.getProvider();
-      if (!provider) return;
-      let generated = '';
-      const stream = provider.streamPrompt(titleMessages, 'You generate concise chat titles.', null, {
-        temperature: 0.3,
-        maxTokens: 30,
-      });
-      for await (const delta of stream) {
-        generated += delta;
-      }
-      const newTitle = generated.replace(/["'\n]/g, '').trim();
-      if (newTitle && newTitle.length > 2 && newTitle.length < 60) {
-        setTitle(newTitle);
-        const chatId = targetChatId ?? currentChatId;
-        if (chatId) {
-          const savedChats = await db.getChats();
-          const chat = savedChats.find((c) => c.id === chatId);
-          if (chat) {
-            await db.saveChat({ ...chat, title: newTitle }).catch(() => {});
-            reloadChats();
-          }
-        }
-      }
-    } catch {
-      // silently fail - title stays as-is
-    }
-  };
-
   const isSttActive = voice?.isListening ?? false;
 
   const handleSttToggle = () => {
@@ -693,14 +789,27 @@ export function useChatEngine({
       if (newIdx < 0 || newIdx > msg.branches.length) return prev;
 
       const updated = [...prev];
+      const currentHeadSnapshot: Message = msg.headSnapshot ?? {
+        ...msg,
+        branches: undefined,
+        branchIndex: undefined,
+        headSnapshot: undefined,
+      };
+
       if (newIdx === msg.branches.length) {
-        updated[messageIndex] = { ...msg, branchIndex: newIdx };
+        updated[messageIndex] = {
+          ...currentHeadSnapshot,
+          branches: msg.branches,
+          branchIndex: newIdx,
+          headSnapshot: undefined,
+        };
       } else {
         const branch = msg.branches[newIdx];
         updated[messageIndex] = {
           ...branch,
           branches: msg.branches,
           branchIndex: newIdx,
+          headSnapshot: currentHeadSnapshot,
         };
       }
       return updated;

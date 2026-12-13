@@ -1,5 +1,6 @@
 import { db } from '../../lib/db';
 import { evidenceVault } from '../../domain/evidence/EvidenceVault';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
 import { DEFAULT_PROJECT_ID, removeProjectStorage } from './projectStorage';
 import { storageManager } from './StorageManager';
 
@@ -26,9 +27,13 @@ export async function deleteEngagement(projectId: string): Promise<void> {
     storageManager.clearFindings(projectId),
     storageManager.clearScope(projectId),
     storageManager.clearChecklists(projectId),
+    storageManager.clearReportMeta(projectId),
+    storageManager.clearHttpHistory(projectId),
+    storageManager.clearMissions(projectId),
     evidenceVault.clearEvidence(projectId),
   ]);
 
   await db.deleteProject(projectId);
   removeProjectStorage(projectId);
+  securityFocusStore.clearProject(projectId);
 }

@@ -1,3 +1,7 @@
+import { OpenApiParser } from '../../domain/api/OpenApiParser';
+import { scannerAdapterRegistry, NucleiAdapter, SemgrepAdapter, GitleaksAdapter } from '../../adapters';
+import { isHarJsonContent, parseHarToExchanges } from '../../services/traffic/HarService';
+import type { StorageHttpExchange } from '../../core/storage/schema';
 import type { VulnerabilityFinding, ScopeItem, ReconAsset } from '../../types';
 
 export interface ParsedArtifactResult {
@@ -11,38 +15,241 @@ export interface ParsedArtifactResult {
     | 'subdomains'
     | 'endpoints'
     | 'reconftw'
+    | 'gitleaks'
+    | 'har'
     | 'unknown';
   summary: string;
   findings: VulnerabilityFinding[];
   scopeItems: ScopeItem[];
   reconAssets?: ReconAsset[];
   rawRequests: string[];
+  httpExchanges?: StorageHttpExchange[];
+}
+
+function parseOpenApiDocument(content: string): ParsedArtifactResult | null {
+  try {
+    const audit = OpenApiParser.parse(content);
+    const baseUrl = audit.basePath.replace(/\/$/, '');
+    const now = Date.now();
+    const scopeItems: ScopeItem[] = audit.endpoints.map((ep, idx) => ({
+      id: `openapi-${idx}-${now}`,
+      target: baseUrl ? `${baseUrl}${ep.path}` : ep.path,
+      type: 'api',
+      inScope: true,
+      techStack: ['REST API', ep.method],
+      notes: `OpenAPI Endpoint (${audit.title}): ${ep.method} ${ep.path}${ep.summary ? ` - ${ep.summary}` : ''}`,
+      status: 'untested',
+    }));
+
+    const findings: VulnerabilityFinding[] = audit.endpoints
+      .filter((ep) => ep.riskLevel === 'critical' || ep.riskLevel === 'high')
+      .map((ep, idx) => ({
+        id: `openapi-gap-${idx}-${now}`,
+        title: `OpenAPI Contract Gap: [${ep.method}] ${ep.path}`,
+        severity: ep.riskLevel,
+        cweId: ep.owaspCategories[0]?.split(' ')[0] || 'CWE-285',
+        owaspCategory: ep.owaspCategories[0] || 'API Security',
+        targetEndpoint: baseUrl ? `${baseUrl}${ep.path}` : ep.path,
+        description: `OpenAPI specification "${audit.title}" flagged ${ep.riskLevel.toUpperCase()} contract risks:\n${ep.riskReasons
+          .map((r) => `- ${r}`)
+          .join('\n')}`,
+        remediation:
+          'Verify endpoint authentication schemes, object-level authorization (BOLA), and input validation constraints.',
+        status: 'open',
+        verificationStatus: 'heuristic',
+        sourceTool: 'openapi_audit',
+      }));
+
+    const reconAssets: ReconAsset[] = audit.endpoints.map((ep, idx) => {
+      const fullUrl = baseUrl ? `${baseUrl}${ep.path}` : `https://api.target.local${ep.path}`;
+      let host = 'api.target.local';
+      let protocol: 'http' | 'https' = 'https';
+      let port = 443;
+      try {
+        const u = new URL(fullUrl);
+        host = u.hostname;
+        protocol = u.protocol === 'http:' ? 'http' : 'https';
+        port = u.port ? Number(u.port) : protocol === 'https' ? 443 : 80;
+      } catch {
+        // fallback defaults
+      }
+      return {
+        id: `openapi-asset-${idx}-${now}`,
+        url: fullUrl,
+        host,
+        port,
+        protocol,
+        title: `[${ep.method}] ${ep.summary || ep.path}`,
+        technologies: ['OpenAPI', ep.method],
+        riskScore: ep.riskLevel === 'critical' || ep.riskLevel === 'high' ? ep.riskLevel : 'low',
+        highInterestFlags: ep.riskReasons,
+        source: 'openapi',
+        createdAt: now,
+      };
+    });
+
+    return {
+      sourceType: 'openapi',
+      summary: `OpenAPI Schema (${audit.title}): Ingested all ${audit.endpoints.length} endpoints and ${findings.length} contract heuristic finding(s).`,
+      findings,
+      scopeItems,
+      reconAssets,
+      rawRequests: [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Universal Security Artifact Ingestion Parser
- * Parses Burp Suite XML, Nmap XML, Nuclei JSONL, SARIF 2.1, OpenAPI/Swagger,
- * Httpx JSON/Text, Subdomains lists, and Katana/GAU Endpoints.
+ * Async scanner-adapter pipeline unified on ScannerAdapterRegistry (`ARCH-08`),
+ * supporting Gitleaks, HAR 1.2, OpenAPI YAML/JSON, Nuclei JSONL, SARIF, Burp/Nmap XML, and Httpx.
+ */
+export async function parseSecurityArtifactAsync(
+  content: string,
+  fileName: string,
+  projectId: string = 'default'
+): Promise<ParsedArtifactResult> {
+  const trimmed = content.trim();
+  const adapter = scannerAdapterRegistry.detectAdapter(trimmed, fileName);
+
+  if (adapter && (adapter.id === 'nuclei-adapter' || adapter.id === 'semgrep-adapter' || adapter.id === 'gitleaks-adapter' || adapter.id === 'har-adapter')) {
+    try {
+      const parsed = await adapter.parse(trimmed, { projectId });
+      const sourceType =
+        adapter.id === 'nuclei-adapter'
+          ? 'nuclei'
+          : adapter.id === 'semgrep-adapter'
+            ? 'sarif'
+            : adapter.id === 'gitleaks-adapter'
+              ? 'gitleaks'
+              : 'har';
+      const scopeItems = parsed.scopeItems || [];
+      if (sourceType === 'nuclei') {
+        const seen = new Set<string>();
+        parsed.findings.forEach((f, idx) => {
+          if (!f.targetEndpoint) return;
+          try {
+            const host = new URL(f.targetEndpoint).hostname;
+            if (host && !seen.has(host)) {
+              seen.add(host);
+              scopeItems.push({
+                id: `scope-nuclei-${idx}-${Date.now()}`,
+                target: host,
+                type: 'domain',
+                inScope: true,
+                techStack: ['Web'],
+                notes: `Identified by Nuclei: ${f.title}`,
+                status: f.severity === 'critical' || f.severity === 'high' ? 'vulnerable' : 'in_progress',
+              });
+            }
+          } catch {
+            // ignore non-URL matched-at
+          }
+        });
+      }
+      return {
+        sourceType,
+        summary: `${adapter.name}: Imported ${parsed.findings.length} finding(s), ${scopeItems.length} scope target(s)${
+          parsed.httpExchanges ? `, and ${parsed.httpExchanges.length} HTTP exchanges` : ''
+        }.`,
+        findings: parsed.findings,
+        scopeItems,
+        reconAssets: parsed.reconAssets || [],
+        rawRequests: parsed.rawRequests || [],
+        httpExchanges: parsed.httpExchanges,
+      };
+    } catch {
+      // Fall through to synchronous parser chain cleanly
+    }
+  }
+
+  return parseSecurityArtifact(content, fileName);
+}
+
+/**
+ * Universal Security Artifact Ingestion Parser (worker-safe, synchronous compatibility entry).
  */
 export function parseSecurityArtifact(content: string, fileName: string): ParsedArtifactResult {
   const trimmed = content.trim();
 
-  // 1. Check for Burp Suite XML
+  // 1. Check for Burp Suite XML (worker-safe single path)
   if (trimmed.includes('<items') && trimmed.includes('<item>') && trimmed.includes('<request')) {
     return parseBurpXml(trimmed, fileName);
   }
 
-  // 2. Check for Nmap XML
+  // 2. Check for Nmap XML (worker-safe single path)
   if (trimmed.includes('<nmaprun') || (trimmed.includes('<host>') && trimmed.includes('<ports>'))) {
     return parseNmapXml(trimmed, fileName);
   }
 
-  // 3. Check for Nuclei JSONL
+  // 3. Check for HAR 1.2 JSON
+  if (isHarJsonContent(trimmed) || fileName.toLowerCase().endsWith('.har')) {
+    try {
+      const har = parseHarToExchanges(trimmed, 'default', { maskCredentials: false });
+      return {
+        sourceType: 'har',
+        summary: `HAR 1.2 Archive: Ingested ${har.exchanges.length} HTTP exchange(s) across ${har.scopeItems.length} host(s)${
+          har.skippedBinaryCount ? ` (${har.skippedBinaryCount} binary payload(s) omitted)` : ''
+        }.`,
+        findings: [],
+        scopeItems: har.scopeItems,
+        reconAssets: har.reconAssets,
+        rawRequests: har.rawRequests,
+        httpExchanges: har.exchanges,
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  // 4. Check for Gitleaks JSON array
+  if (new GitleaksAdapter().canParse(trimmed, fileName)) {
+    try {
+      const entries = JSON.parse(trimmed) as Array<{
+        RuleID?: string;
+        Description?: string;
+        File?: string;
+        StartLine?: number;
+        EndLine?: number;
+        Match?: string;
+        Secret?: string;
+      }>;
+      if (Array.isArray(entries)) {
+        const findings: VulnerabilityFinding[] = entries.map((e, idx) => ({
+          id: `GITLEAKS-${e.RuleID || idx}-${Date.now()}`,
+          title: `[Secret Leak] ${e.Description || e.RuleID || 'Hardcoded Secret'}`,
+          severity: 'high',
+          cweId: 'CWE-798',
+          owaspCategory: 'A07:2021-Identification and Authentication Failures',
+          file: e.File || 'unknown',
+          lineStart: e.StartLine || 1,
+          lineEnd: e.EndLine || e.StartLine || 1,
+          description: `Gitleaks secret match (${e.RuleID || 'rule'}) in ${e.File || 'source'}:${e.StartLine || 1}. Secret redacted from preview.`,
+          remediation: 'Rotate secret immediately and remove from version history.',
+          status: 'open',
+          verificationStatus: 'candidate',
+          sourceTool: 'gitleaks',
+        }));
+        return {
+          sourceType: 'gitleaks',
+          summary: `Gitleaks Scanner: Ingested ${findings.length} secret detection(s).`,
+          findings,
+          scopeItems: [],
+          rawRequests: [],
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 5. Check for Nuclei JSONL
   if (isNucleiJson(trimmed)) {
     return parseNucleiJson(trimmed, fileName);
   }
 
-  // 4. Check for SARIF
+  // 6. Check for SARIF
   if (
     (trimmed.includes('"$schema"') && trimmed.includes('sarif')) ||
     trimmed.includes('"version": "2.1.0"')
@@ -57,46 +264,44 @@ export function parseSecurityArtifact(content: string, fileName: string): Parsed
     }
   }
 
-  // 5. Check for OpenAPI / Swagger
+  // 7. Check for OpenAPI / Swagger (YAML or JSON, full un-truncated paths)
   if (
     trimmed.includes('"openapi"') ||
     trimmed.includes('"swagger"') ||
     trimmed.includes('openapi:') ||
     trimmed.includes('swagger:')
   ) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed.paths && typeof parsed.paths === 'object') {
-        return parseOpenApi(parsed, fileName);
-      }
-    } catch {
-      // might be YAML or custom
-    }
+    const openApiRes = parseOpenApiDocument(trimmed);
+    if (openApiRes) return openApiRes;
   }
 
-  // 6. Check for Httpx JSON Lines
+  // 8. Check for Httpx JSON Lines
   if (isHttpxJson(trimmed)) {
     return parseHttpxJson(trimmed, fileName);
   }
 
-  // 7. Check for Httpx CLI probe output lines (e.g. "https://domain.com [200] [Title] [tech]")
+  // 9. Check for Httpx CLI probe output lines
   if (isHttpxText(trimmed)) {
     return parseHttpxText(trimmed, fileName);
   }
 
-  // 8. Check for URLs / Endpoints dump (Katana / GAU / Waybackurls / Paramspider)
+  // 10. Check for URLs / Endpoints dump
   if (isEndpointsList(trimmed)) {
     return parseEndpointsList(trimmed, fileName);
   }
 
-  // 9. Check for Subdomains / Hosts list (Subfinder / Assetfinder / Amass)
+  // 11. Check for Subdomains / Hosts list
   if (isSubdomainsList(trimmed)) {
     return parseSubdomainsList(trimmed, fileName);
   }
 
+  // Keep reference to core adapters bundled seamlessly
+  void NucleiAdapter;
+  void SemgrepAdapter;
+
   return {
     sourceType: 'unknown',
-    summary: `Unrecognized file format for ${fileName}. Expected Burp XML, Nmap XML, Nuclei JSON, SARIF, OpenAPI, Httpx, Subdomains, or Endpoints list.`,
+    summary: `Unrecognized file format for ${fileName}. Expected Burp XML, Nmap XML, Nuclei JSON, SARIF, Gitleaks JSON, HAR 1.2, OpenAPI (YAML/JSON), Httpx, Subdomains, or Endpoints list.`,
     findings: [],
     scopeItems: [],
     reconAssets: [],
@@ -119,8 +324,10 @@ function parseBurpXmlRegex(xmlText: string): ParsedArtifactResult {
     const host = (/<host[^>]*>([^<]+)<\/host>/i.exec(itemContent)?.[1] || '').trim();
     const port = (/<port[^>]*>([^<]+)<\/port>/i.exec(itemContent)?.[1] || '443').trim();
     const protocol = (/<protocol[^>]*>([^<]+)<\/protocol>/i.exec(itemContent)?.[1] || 'https').trim();
-    const requestBase64 = /<request[^>]*base64="true"[^>]*>([^<]+)<\/request>/i.exec(itemContent)?.[1];
-    const requestRaw = /<request[^>]*>([^<]+)<\/request>/i.exec(itemContent)?.[1];
+    const requestBase64Match = /<request[^>]*base64="true"[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+))<\/request>/i.exec(itemContent);
+    const requestRawMatch = /<request[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+))<\/request>/i.exec(itemContent);
+    const requestBase64 = requestBase64Match?.[1] || requestBase64Match?.[2];
+    const requestRaw = requestRawMatch?.[1] || requestRawMatch?.[2];
 
     if (host && !scopeMap.has(host)) {
       scopeMap.set(host, {
@@ -158,61 +365,9 @@ function parseBurpXmlRegex(xmlText: string): ParsedArtifactResult {
   };
 }
 
-function parseBurpXml(xmlText: string, fileName: string): ParsedArtifactResult {
-  if (typeof DOMParser === 'undefined') {
-    return parseBurpXmlRegex(xmlText);
-  }
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'application/xml');
-  const items = doc.querySelectorAll('item');
-
-  const scopeMap = new Map<string, ScopeItem>();
-  const rawRequests: string[] = [];
-
-  items.forEach((item, idx) => {
-    const host = item.querySelector('host')?.textContent?.trim() || '';
-    const path = item.querySelector('path')?.textContent?.trim() || '';
-    const port = item.querySelector('port')?.textContent?.trim() || '443';
-    const protocol = item.querySelector('protocol')?.textContent?.trim() || 'https';
-    const method = item.querySelector('method')?.textContent?.trim() || 'GET';
-    const requestEl = item.querySelector('request');
-
-    if (host && !scopeMap.has(host)) {
-      scopeMap.set(host, {
-        id: `scope-burp-${idx}-${Date.now()}`,
-        target: `${protocol}://${host}${port !== '80' && port !== '443' ? `:${port}` : ''}`,
-        type: 'domain',
-        inScope: true,
-        techStack: ['Web'],
-        notes: `Imported from Burp Suite item (${method} ${path})`,
-        status: 'untested',
-      });
-    }
-
-    if (requestEl) {
-      const isBase64 = requestEl.getAttribute('base64') === 'true';
-      let rawReq = requestEl.textContent || '';
-      if (isBase64) {
-        try {
-          rawReq = atob(rawReq);
-        } catch {
-          // ignore
-        }
-      }
-      if (rawReq && rawRequests.length < 5) {
-        rawRequests.push(rawReq);
-      }
-    }
-  });
-
-  const scopeItems = Array.from(scopeMap.values());
-  return {
-    sourceType: 'burp',
-    summary: `Burp Suite XML: Ingested ${items.length} requests across ${scopeItems.length} unique hosts.`,
-    findings: [],
-    scopeItems,
-    rawRequests,
-  };
+function parseBurpXml(xmlText: string, _fileName: string): ParsedArtifactResult {
+  // Single worker-safe XML extractor (consistent across Web Worker and DOM environments)
+  return parseBurpXmlRegex(xmlText);
 }
 
 // -------------------------------------------------------------
@@ -220,12 +375,12 @@ function parseBurpXml(xmlText: string, fileName: string): ParsedArtifactResult {
 // -------------------------------------------------------------
 function parseNmapXmlRegex(xmlText: string): ParsedArtifactResult {
   const scopeItems: ScopeItem[] = [];
-  const hostRegex = /<host[\s\S]*?<\/host>/g;
+  const hostRegex = /<host(?:\s[^>]*)?>([\s\S]*?)<\/host>/g;
   let match: RegExpExecArray | null;
   let idx = 0;
 
   while ((match = hostRegex.exec(xmlText)) !== null) {
-    const hostContent = match[1];
+    const hostContent = match[1] || '';
     const addr = /<address[^>]*addr="([^"]+)"/i.exec(hostContent)?.[1] || '';
     const hostName = /<hostname[^>]*name="([^"]+)"/i.exec(hostContent)?.[1] || addr;
     const target = hostName || addr;
@@ -259,57 +414,9 @@ function parseNmapXmlRegex(xmlText: string): ParsedArtifactResult {
   };
 }
 
-function parseNmapXml(xmlText: string, fileName: string): ParsedArtifactResult {
-  if (typeof DOMParser === 'undefined') {
-    return parseNmapXmlRegex(xmlText);
-  }
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'application/xml');
-  const hosts = doc.querySelectorAll('host');
-
-  const scopeItems: ScopeItem[] = [];
-
-  hosts.forEach((hostEl, idx) => {
-    const addr = hostEl.querySelector('address[addrtype="ipv4"], address[addrtype="ipv6"]')?.getAttribute('addr') || '';
-    const hostName = hostEl.querySelector('hostnames hostname')?.getAttribute('name') || addr;
-    const target = hostName || addr;
-    if (!target) return;
-
-    const ports: string[] = [];
-    const techStack: string[] = ['Network'];
-
-    hostEl.querySelectorAll('ports port').forEach((portEl) => {
-      const state = portEl.querySelector('state')?.getAttribute('state');
-      if (state === 'open') {
-        const portId = portEl.getAttribute('portid') || '';
-        const service = portEl.querySelector('service')?.getAttribute('name') || '';
-        const product = portEl.querySelector('service')?.getAttribute('product') || '';
-        const portDesc = service ? `${portId}/${service}` : portId;
-        ports.push(portDesc);
-        if (product && !techStack.includes(product)) {
-          techStack.push(product);
-        }
-      }
-    });
-
-    scopeItems.push({
-      id: `scope-nmap-${idx}-${Date.now()}`,
-      target,
-      type: target.match(/^\d+\.\d+\.\d+\.\d+$/) ? 'ip_range' : 'domain',
-      inScope: true,
-      techStack: techStack.concat(ports.slice(0, 5)),
-      notes: `Nmap Scan: ${ports.length} open ports (${ports.join(', ')}).`,
-      status: 'untested',
-    });
-  });
-
-  return {
-    sourceType: 'nmap',
-    summary: `Nmap Scan: Discovered ${hosts.length} hosts with active services.`,
-    findings: [],
-    scopeItems,
-    rawRequests: [],
-  };
+function parseNmapXml(xmlText: string, _fileName: string): ParsedArtifactResult {
+  // Single worker-safe XML extractor (consistent across Web Worker and DOM environments)
+  return parseNmapXmlRegex(xmlText);
 }
 
 // -------------------------------------------------------------
@@ -321,7 +428,7 @@ function isNucleiJson(text: string): boolean {
   return lines.length > 0 && lines[0].includes('"template-id"');
 }
 
-function parseNucleiJson(text: string, fileName: string): ParsedArtifactResult {
+function parseNucleiJson(text: string, _fileName: string): ParsedArtifactResult {
   const lines = text.split('\n').filter((l) => l.trim().length > 0);
   const findings: VulnerabilityFinding[] = [];
   const scopeMap = new Map<string, ScopeItem>();
@@ -387,21 +494,53 @@ function parseNucleiJson(text: string, fileName: string): ParsedArtifactResult {
   };
 }
 
+interface SarifRuleDef {
+  id?: string;
+  name?: string;
+  shortDescription?: { text?: string };
+  help?: { text?: string };
+  properties?: { cwe?: string[] };
+}
+
+interface SarifResultDef {
+  ruleId?: string;
+  level?: string;
+  message?: { text?: string };
+  locations?: Array<{
+    physicalLocation?: {
+      artifactLocation?: { uri?: string };
+      region?: { startLine?: number; endLine?: number };
+    };
+  }>;
+}
+
+interface SarifRunDef {
+  tool?: { driver?: { rules?: SarifRuleDef[] } };
+  results?: SarifResultDef[];
+}
+
+interface SarifDocumentDef {
+  runs?: SarifRunDef[];
+}
+
 // -------------------------------------------------------------
 // SARIF 2.1 PARSER (Semgrep, Snyk, CodeQL)
 // -------------------------------------------------------------
-function parseSarif(sarifObj: any, fileName: string): ParsedArtifactResult {
+function parseSarif(sarifObj: unknown, _fileName: string): ParsedArtifactResult {
+  const doc = (sarifObj || {}) as SarifDocumentDef;
   const findings: VulnerabilityFinding[] = [];
-  const runs = sarifObj.runs || [];
+  const runs = Array.isArray(doc.runs) ? doc.runs : [];
 
-  runs.forEach((run: any) => {
-    const rules = run.tool?.driver?.rules || [];
-    const ruleMap = new Map<string, any>();
-    rules.forEach((r: any) => ruleMap.set(r.id, r));
+  runs.forEach((run) => {
+    const rules = Array.isArray(run.tool?.driver?.rules) ? run.tool.driver.rules : [];
+    const ruleMap = new Map<string, SarifRuleDef>();
+    rules.forEach((r) => {
+      if (r.id) ruleMap.set(r.id, r);
+    });
 
-    const results = run.results || [];
-    results.forEach((res: any, idx: number) => {
-      const rule = ruleMap.get(res.ruleId) || {};
+    const results = Array.isArray(run.results) ? run.results : [];
+    results.forEach((res, idx) => {
+      const rule: SarifRuleDef = (res.ruleId ? ruleMap.get(res.ruleId) : undefined) || {};
       const level = res.level || 'warning';
       let severity: VulnerabilityFinding['severity'] = 'medium';
       if (level === 'error') severity = 'high';
@@ -436,36 +575,7 @@ function parseSarif(sarifObj: any, fileName: string): ParsedArtifactResult {
   };
 }
 
-// -------------------------------------------------------------
-// OPENAPI / SWAGGER PARSER
-// -------------------------------------------------------------
-function parseOpenApi(apiObj: any, fileName: string): ParsedArtifactResult {
-  const scopeItems: ScopeItem[] = [];
-  const basePath = apiObj.servers?.[0]?.url || (apiObj.host ? `${apiObj.schemes?.[0] || 'https'}://${apiObj.host}${apiObj.basePath || ''}` : '');
-  const paths = Object.keys(apiObj.paths || {});
-
-  paths.slice(0, 50).forEach((pathKey, idx) => {
-    const methods = Object.keys(apiObj.paths[pathKey] || {}).join(', ').toUpperCase();
-    const fullTarget = basePath ? `${basePath}${pathKey}` : pathKey;
-    scopeItems.push({
-      id: `openapi-${idx}-${Date.now()}`,
-      target: fullTarget,
-      type: 'api',
-      inScope: true,
-      techStack: ['REST API', methods],
-      notes: `OpenAPI Endpoint: ${methods}`,
-      status: 'untested',
-    });
-  });
-
-  return {
-    sourceType: 'openapi',
-    summary: `OpenAPI Schema (${apiObj.info?.title || 'API'}): Ingested ${paths.length} endpoints.`,
-    findings: [],
-    scopeItems,
-    rawRequests: [],
-  };
-}
+// OpenAPI / Swagger is now unified via parseOpenApiDocument (using OpenApiParser JSON+YAML)
 
 // -------------------------------------------------------------
 // RECON INTELLIGENCE & ASSET RISK SCORING
@@ -484,7 +594,6 @@ export function scoreReconAsset(
   const flags: string[] = [];
   const lowerUrl = urlStr.toLowerCase();
   const lowerTitle = (title || '').toLowerCase();
-  const lowerTech = technologies.map((t) => t.toLowerCase()).join(' ');
 
   let currentLevel = 0; // 0=info, 1=low, 2=medium, 3=high, 4=critical
   const elevate = (level: number) => {

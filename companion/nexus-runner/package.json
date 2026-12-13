@@ -1,0 +1,13 @@
+{
+  "name": "nexus-companion-runner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional localhost-bound companion bridge enabling Nexus AI to invoke approved security CLI tools safely via execFile.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

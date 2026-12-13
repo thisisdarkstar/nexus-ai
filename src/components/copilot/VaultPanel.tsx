@@ -48,7 +48,7 @@ export default function VaultPanel({
   };
 
   const testSearchResults = useMemo(() => {
-    if (!vaultSearchQuery.trim()) return [];
+    if (!vaultSearchQuery.trim() || vaultDocs.length === 0) return [];
     return vaultStore.search(vaultSearchQuery, 3);
   }, [vaultSearchQuery, vaultDocs]);
 

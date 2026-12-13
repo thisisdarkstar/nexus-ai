@@ -1,10 +1,48 @@
 import { eventBus } from '../../core/bus/EventBus';
-import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
+import type { StorageFinding } from '../../core/storage/schema';
+import { resolveVerificationStatus } from './verificationStatus';
 import {
   appendNodeToWorkspace,
   loadNoteMapWorkspace,
 } from '../notemap/storage';
-import type { VulnerabilityFinding, ScopeItem, SecurityTab, ReconAsset } from '../../types';
+import type {
+  VulnerabilityFinding,
+  ScopeItem,
+  SecurityChecklistItem,
+  SecurityTab,
+  ReconAsset,
+  VAPTReport,
+} from '../../types';
+
+function toStorageFinding(finding: VulnerabilityFinding, projectId: string): StorageFinding {
+  const now = Date.now();
+  return {
+    id: finding.id,
+    projectId,
+    title: finding.title || 'Untitled Finding',
+    severity: finding.severity || 'medium',
+    cweId: finding.cweId,
+    owaspCategory: finding.owaspCategory,
+    targetEndpoint: finding.targetEndpoint,
+    file: finding.file,
+    lineStart: finding.lineStart,
+    lineEnd: finding.lineEnd,
+    description: finding.description || '',
+    remediation: finding.remediation || '',
+    pocSteps: finding.pocSteps,
+    references: finding.references,
+    evidenceHashes: finding.evidenceHashes,
+    patchDiff: finding.patchDiff,
+    verificationStatus: finding.verificationStatus,
+    sourceTool: finding.sourceTool,
+    status: finding.status || 'open',
+    cvss: finding.cvss,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
 
 class WorkbenchBridge {
   private static instance: WorkbenchBridge;
@@ -19,92 +57,247 @@ class WorkbenchBridge {
   }
 
   /**
-   * Add a vulnerability finding to ReportStudio and persistent storage
+   * Adds or updates a vulnerability finding canonically across IndexedDB and Report storage.
    */
-  public addFinding(finding: Omit<VulnerabilityFinding, 'id'> & { id?: string }): void {
+  public addFinding(
+    finding: Omit<VulnerabilityFinding, 'id'> & { id?: string },
+    explicitProjectId?: string
+  ): VulnerabilityFinding {
+    const projectId = explicitProjectId || getActiveProjectId();
+    const uniqueFinding: VulnerabilityFinding = {
+      ...finding,
+      id: finding.id || `f-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      status: finding.status || 'open',
+      verificationStatus: resolveVerificationStatus(finding),
+    };
+
     try {
       const REPORT_STORAGE_KEY = 'nexus_security_report';
       const saved = projectLocalStorage.getItem(REPORT_STORAGE_KEY);
-      const report = saved ? JSON.parse(saved) : { findings: [] };
-
-      // Ensure finding has unique id
-      const uniqueFinding: VulnerabilityFinding = {
-        ...finding,
-        id: finding.id || `f-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        status: finding.status || 'open',
+      const parsed = saved ? (JSON.parse(saved) as Partial<VAPTReport>) : {};
+      const now = Date.now();
+      const report: VAPTReport = {
+        id: parsed.id || `rep-${projectId}`,
+        title: parsed.title || 'Vulnerability Assessment & Penetration Testing Report',
+        clientName: parsed.clientName || (projectId === 'default' ? 'Engagement Client' : projectId),
+        targetScope: parsed.targetScope || 'Authorized Engagement Scope',
+        assessmentType: parsed.assessmentType || 'web',
+        leadTester: parsed.leadTester || 'Nexus Security Workbench',
+        startDate: parsed.startDate || new Date(now).toISOString().slice(0, 10),
+        endDate: parsed.endDate || new Date(now).toISOString().slice(0, 10),
+        executiveSummary:
+          parsed.executiveSummary ||
+          'Findings documented during active assessment. Verify all candidate/heuristic detections before sign-off.',
+        methodology: parsed.methodology || 'OWASP WSTG v4.2 / API Security Top 10',
+        status: parsed.status || 'draft',
+        createdAt: parsed.createdAt || now,
+        updatedAt: now,
+        findings: Array.isArray(parsed.findings) ? [...parsed.findings] : [],
       };
+      const existingList = report.findings;
 
-      const existingIndex = report.findings?.findIndex((f: VulnerabilityFinding) => f.title === uniqueFinding.title);
+      const existingIndex = existingList.findIndex(
+        (f) => f.id === uniqueFinding.id || f.title.toLowerCase() === uniqueFinding.title.toLowerCase()
+      );
       if (existingIndex >= 0) {
-        report.findings[existingIndex] = { ...report.findings[existingIndex], ...uniqueFinding };
+        existingList[existingIndex] = { ...existingList[existingIndex], ...uniqueFinding };
       } else {
-        report.findings = [uniqueFinding, ...(report.findings || [])];
+        existingList.unshift(uniqueFinding);
+      }
+      report.findings = existingList;
+
+      if (projectId === getActiveProjectId()) {
+        projectLocalStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
       }
 
-      projectLocalStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
+      void storageManager.saveFinding(toStorageFinding(uniqueFinding, projectId)).catch((err) => {
+        console.error('Failed to mirror finding to IndexedDB:', err);
+      });
 
       eventBus.publish('workbench:add-finding', uniqueFinding);
+      eventBus.publish('finding:added', { finding: uniqueFinding, projectId });
     } catch (e) {
       console.error('Failed to save finding via workbenchBridge:', e);
+    }
+
+    return uniqueFinding;
+  }
+
+  /**
+   * Updates an existing finding cleanly across both Report localStorage and IndexedDB.
+   */
+  public updateFinding(
+    findingId: string,
+    patch: Partial<VulnerabilityFinding>,
+    explicitProjectId?: string
+  ): void {
+    const projectId = explicitProjectId || getActiveProjectId();
+    try {
+      const REPORT_STORAGE_KEY = 'nexus_security_report';
+      const saved = projectLocalStorage.getItem(REPORT_STORAGE_KEY);
+      if (saved && projectId === getActiveProjectId()) {
+        const report = JSON.parse(saved) as Partial<VAPTReport>;
+        if (Array.isArray(report.findings)) {
+          report.findings = report.findings.map((f) =>
+            f.id === findingId ? { ...f, ...patch } : f
+          );
+          projectLocalStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
+        }
+      }
+
+      void storageManager
+        .getFindings(projectId)
+        .then((existing) => {
+          const match = existing.find((f) => f.id === findingId);
+          if (match) {
+            return storageManager.saveFinding({
+              ...match,
+              ...patch,
+              id: findingId,
+              projectId,
+              updatedAt: Date.now(),
+            });
+          }
+          return undefined;
+        })
+        .catch((err) => console.error('Failed to update finding in IndexedDB:', err));
+
+      eventBus.publish('finding:updated', { findingId, patch });
+    } catch (e) {
+      console.error('Failed to update finding via workbenchBridge:', e);
     }
   }
 
   /**
-   * Add scope targets to ScopeManager and persistent storage
+   * Synchronizes ReportStudio edits directly into IndexedDB without re-emitting add-finding loops.
    */
-  public addScopeItems(items: ScopeItem[]): void {
+  public syncReportToIndexedDB(report: VAPTReport, explicitProjectId?: string): void {
+    const projectId = explicitProjectId || getActiveProjectId();
+    void storageManager
+      .saveReportMeta({
+        projectId,
+        id: report.id,
+        title: report.title,
+        clientName: report.clientName,
+        targetScope: report.targetScope,
+        assessmentType: report.assessmentType,
+        leadTester: report.leadTester,
+        startDate: report.startDate,
+        endDate: report.endDate,
+        executiveSummary: report.executiveSummary,
+        methodology: report.methodology,
+        status: report.status,
+        createdAt: report.createdAt,
+        updatedAt: Date.now(),
+      })
+      .then(() =>
+        storageManager.replaceFindings(
+          report.findings.map((f) => toStorageFinding(f, projectId)),
+          projectId
+        )
+      )
+      .then(() => {
+        eventBus.publish('finding:updated', { findingId: '*', patch: {} });
+      })
+      .catch((err) => console.error('Failed to sync report to IndexedDB:', err));
+  }
+
+  /**
+   * Add scope targets to ScopeManager and canonical IndexedDB storage.
+   */
+  public addScopeItems(items: ScopeItem[], explicitProjectId?: string): Promise<void> {
+    const projectId = explicitProjectId || getActiveProjectId();
     try {
       const SCOPE_STORAGE_KEY = 'nexus_security_scope';
       const saved = projectLocalStorage.getItem(SCOPE_STORAGE_KEY);
       const existing: ScopeItem[] = saved ? JSON.parse(saved) : [];
 
       const updated = [...existing];
+      const normalizedNew: ScopeItem[] = [];
       items.forEach((item) => {
         const idx = updated.findIndex((s) => s.target.toLowerCase() === item.target.toLowerCase());
+        const scopedItem: ScopeItem = {
+          ...item,
+          id: item.id || (idx >= 0 ? updated[idx].id : `scope-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`),
+        };
+        normalizedNew.push(scopedItem);
         if (idx >= 0) {
-          updated[idx] = { ...updated[idx], ...item };
+          updated[idx] = { ...updated[idx], ...scopedItem };
         } else {
-          updated.push({
-            ...item,
-            id: item.id || `scope-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          });
+          updated.push(scopedItem);
         }
       });
 
-      projectLocalStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(updated));
+      if (projectId === getActiveProjectId()) {
+        projectLocalStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(updated));
+      }
 
-      eventBus.publish('workbench:add-scope', items);
+      const idbPromise = storageManager.saveScope(normalizedNew, projectId).catch((err) => {
+        console.error('Failed to mirror scope items to IndexedDB:', err);
+      });
+
+      eventBus.publish('workbench:add-scope', normalizedNew);
+      eventBus.publish('scope:added', { items: normalizedNew, projectId });
+      return idbPromise;
     } catch (e) {
       console.error('Failed to save scope items via workbenchBridge:', e);
+      return Promise.resolve();
     }
   }
 
+  public syncScopeToIndexedDB(items: ScopeItem[], explicitProjectId?: string): void {
+    const projectId = explicitProjectId || getActiveProjectId();
+    void storageManager
+      .replaceScope(items, projectId)
+      .then(() => {
+        eventBus.publish('scope:added', { items, projectId });
+      })
+      .catch((err) => console.error('Failed to sync scope items to IndexedDB:', err));
+  }
+
   /**
-   * Add recon assets to persistent storage and dispatch event
+   * Add recon assets to canonical storage and notify listeners.
    */
-  public addReconAssets(assets: ReconAsset[]): void {
+  public addReconAssets(assets: ReconAsset[], explicitProjectId?: string): void {
+    const projectId = explicitProjectId || getActiveProjectId();
     try {
       const RECON_STORAGE_KEY = 'nexus_security_recon_assets';
       const saved = projectLocalStorage.getItem(RECON_STORAGE_KEY);
       const existing: ReconAsset[] = saved ? JSON.parse(saved) : [];
 
       const updated = [...existing];
+      const normalizedAssets: ReconAsset[] = [];
       assets.forEach((asset) => {
+        const normalized: ReconAsset = {
+          ...asset,
+          id: asset.id || `asset-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          createdAt: asset.createdAt || Date.now(),
+        };
+        normalizedAssets.push(normalized);
         const idx = updated.findIndex((a) => a.url.toLowerCase() === asset.url.toLowerCase());
         if (idx >= 0) {
-          updated[idx] = { ...updated[idx], ...asset };
+          updated[idx] = { ...updated[idx], ...normalized };
         } else {
-          updated.push({
-            ...asset,
-            id: asset.id || `asset-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-            createdAt: asset.createdAt || Date.now(),
-          });
+          updated.push(normalized);
         }
       });
 
-      projectLocalStorage.setItem(RECON_STORAGE_KEY, JSON.stringify(updated));
+      if (projectId === getActiveProjectId()) {
+        projectLocalStorage.setItem(RECON_STORAGE_KEY, JSON.stringify(updated));
+      }
 
-      eventBus.publish('workbench:add-recon-assets', assets);
+      void storageManager
+        .saveAssets(
+          normalizedAssets.map((a) => ({
+            ...a,
+            projectId,
+            createdAt: a.createdAt || Date.now(),
+          }))
+        )
+        .catch((err) => console.error('Failed to mirror recon assets to IndexedDB:', err));
+
+      eventBus.publish('workbench:add-recon-assets', normalizedAssets);
+      eventBus.publish('recon:assets-added', { assets: normalizedAssets, projectId });
     } catch (e) {
       console.error('Failed to save recon assets via workbenchBridge:', e);
     }
@@ -124,24 +317,72 @@ class WorkbenchBridge {
   }
 
   /**
-   * Update an OWASP checklist item status
+   * Persists and broadcasts an OWASP checklist item status update even when ChecklistTracker is unmounted.
    */
-  public updateChecklistItem(testId: string, status: 'pass' | 'fail' | 'untested' | 'na', evidence?: string): void {
+  public updateChecklistItem(
+    testId: string,
+    status: 'pass' | 'fail' | 'untested' | 'na',
+    evidence?: string,
+    explicitProjectId?: string
+  ): void {
+    const projectId = explicitProjectId || getActiveProjectId();
     try {
+      const CL_STORAGE_KEY = 'nexus_security_checklist';
+      if (projectId === getActiveProjectId()) {
+        const raw = projectLocalStorage.getItem(CL_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as SecurityChecklistItem[];
+          if (Array.isArray(parsed)) {
+            const updated = parsed.map((item) =>
+              item.id === testId || item.code === testId
+                ? { ...item, status, ...(evidence !== undefined ? { evidence } : {}) }
+                : item
+            );
+            projectLocalStorage.setItem(CL_STORAGE_KEY, JSON.stringify(updated));
+          }
+        }
+      }
+
+      void storageManager
+        .getChecklists(projectId)
+        .then((items) => {
+          if (items.length === 0) return;
+          const updated = items.map((item) =>
+            item.id === testId || item.code === testId
+              ? { ...item, status, ...(evidence !== undefined ? { evidence } : {}) }
+              : item
+          );
+          return storageManager.replaceChecklists(updated, projectId);
+        })
+        .catch((err) => console.error('Failed to mirror checklist update to IndexedDB:', err));
+
       eventBus.publish('workbench:update-checklist', { testId, status, evidence });
+      eventBus.publish('checklist:updated', { testId, status, evidence });
     } catch (e) {
       console.error('Failed to update checklist item via workbenchBridge:', e);
     }
   }
 
+  public syncChecklistsToIndexedDB(
+    items: SecurityChecklistItem[],
+    explicitProjectId?: string
+  ): void {
+    const projectId = explicitProjectId || getActiveProjectId();
+    void storageManager.replaceChecklists(items, projectId).catch((err) => {
+      console.error('Failed to sync checklists to IndexedDB:', err);
+    });
+  }
+
   /**
-   * Load raw HTTP request into HTTP Studio and switch tab
+   * Load raw HTTP request into HTTP Studio (optionally switching tab).
    */
-  public loadHttp(rawHttp: string): void {
+  public loadHttp(rawHttp: string, switchToTab: boolean = true): void {
     try {
       projectLocalStorage.setItem('nexus_security_http_request', rawHttp);
       eventBus.publish('workbench:load-http', { rawHttp });
-      eventBus.publish('open-security', { tab: 'http_studio' });
+      if (switchToTab) {
+        eventBus.publish('open-security', { tab: 'http_studio' });
+      }
     } catch (e) {
       console.error('Failed to load HTTP snippet via workbenchBridge:', e);
     }
@@ -206,4 +447,3 @@ class WorkbenchBridge {
 }
 
 export const workbenchBridge = WorkbenchBridge.getInstance();
-

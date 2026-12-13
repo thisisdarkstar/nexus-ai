@@ -1,19 +1,84 @@
-import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { eventBus } from '../../core/bus/EventBus';
-import { useState, useEffect } from 'react';
-import { Target, Plus, Trash2, Globe, Sparkles, RotateCcw } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import {
+  Target,
+  Plus,
+  Trash2,
+  Globe,
+  Server,
+  Webhook,
+  Smartphone,
+  Cloud,
+  Sparkles,
+  RotateCcw,
+} from 'lucide-react';
 import ConfirmModal from '../ConfirmModal';
 import CustomSelect from '../common/CustomSelect';
 import type { ScopeItem } from '../../types';
 import styles from './ScopeManager.module.css';
 
-const SCOPE_TYPE_OPTIONS: Array<{ value: ScopeItem['type']; label: string }> = [
-  { value: 'domain', label: 'Domain / Subdomain' },
-  { value: 'ip_range', label: 'IP / CIDR Range' },
-  { value: 'api', label: 'API Endpoint' },
-  { value: 'mobile_app', label: 'Mobile App / Binary' },
-  { value: 'cloud_resource', label: 'Cloud Resource / ARN' },
-];
+const SCOPE_TYPE_META: Record<
+  ScopeItem['type'],
+  { label: string; color: string; bg: string; border: string }
+> = {
+  domain: {
+    label: 'Domain / Subdomain',
+    color: '#38bdf8',
+    bg: 'rgba(56, 189, 248, 0.1)',
+    border: 'rgba(56, 189, 248, 0.25)',
+  },
+  ip_range: {
+    label: 'IP / CIDR Range',
+    color: '#a78bfa',
+    bg: 'rgba(167, 139, 250, 0.1)',
+    border: 'rgba(167, 139, 250, 0.25)',
+  },
+  api: {
+    label: 'API Endpoint',
+    color: '#34d399',
+    bg: 'rgba(52, 211, 153, 0.1)',
+    border: 'rgba(52, 211, 153, 0.25)',
+  },
+  mobile_app: {
+    label: 'Mobile App / Binary',
+    color: '#fbbf24',
+    bg: 'rgba(251, 191, 36, 0.1)',
+    border: 'rgba(251, 191, 36, 0.25)',
+  },
+  cloud_resource: {
+    label: 'Cloud Resource / ARN',
+    color: '#f472b6',
+    bg: 'rgba(244, 114, 182, 0.1)',
+    border: 'rgba(244, 114, 182, 0.25)',
+  },
+};
+
+const SCOPE_TYPE_OPTIONS: Array<{ value: ScopeItem['type']; label: string }> = (
+  Object.keys(SCOPE_TYPE_META) as ScopeItem['type'][]
+).map((key) => ({
+  value: key,
+  label: SCOPE_TYPE_META[key].label,
+}));
+
+function ScopeTypeIcon({ type }: { type: ScopeItem['type'] }) {
+  const color = SCOPE_TYPE_META[type]?.color || 'var(--accent-color)';
+  switch (type) {
+    case 'ip_range':
+      return <Server size={14} color={color} />;
+    case 'api':
+      return <Webhook size={14} color={color} />;
+    case 'mobile_app':
+      return <Smartphone size={14} color={color} />;
+    case 'cloud_resource':
+      return <Cloud size={14} color={color} />;
+    case 'domain':
+    default:
+      return <Globe size={14} color={color} />;
+  }
+}
 
 const DEFAULT_SCOPE_ITEMS: ScopeItem[] = [
   {
@@ -62,11 +127,52 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
     onConfirm: () => {},
   });
 
+  const isScopeHydratedRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    const hydrateScope = async () => {
+      try {
+        const stored = await storageManager.getScope(getActiveProjectId());
+        if (!active) return;
+        if (stored && stored.length > 0) {
+          setScopeItems((prev) => {
+            const existingRaw = projectLocalStorage.getItem(SCOPE_STORAGE_KEY);
+            const base = existingRaw ? prev : [];
+            const merged = [...base];
+            for (const item of stored) {
+              if (!merged.some((m) => m.target.toLowerCase() === item.target.toLowerCase())) {
+                merged.push(item);
+              }
+            }
+            return merged;
+          });
+        }
+      } catch {
+        // ignore IDB read failure
+      } finally {
+        isScopeHydratedRef.current = true;
+      }
+    };
+    void hydrateScope();
+
+    const unsubImport = eventBus.subscribe('engagement:imported', ({ projectId }) => {
+      if (projectId === getActiveProjectId()) void hydrateScope();
+    });
+    return () => {
+      active = false;
+      unsubImport();
+    };
+  }, []);
+
   useEffect(() => {
     try {
       projectLocalStorage.setItem(SCOPE_STORAGE_KEY, JSON.stringify(scopeItems));
     } catch (e) {
       console.error('Failed to save scope to localStorage:', e);
+    }
+    if (isScopeHydratedRef.current) {
+      workbenchBridge.syncScopeToIndexedDB(scopeItems);
     }
   }, [scopeItems]);
 
@@ -94,7 +200,7 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
       target: newTarget.trim(),
       type: newType,
       inScope: isInScope,
-      techStack: ['Web'],
+      techStack: [],
       notes: '',
       status: 'untested',
     };
@@ -164,7 +270,11 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
               onClick={() => {
                 const inScopeList = scopeItems
                   .filter((s) => s.inScope)
-                  .map((s) => `- ${s.target} [${s.techStack?.join(', ')}] : ${s.notes}`)
+                  .map((s) => {
+                    const typeLabel = SCOPE_TYPE_META[s.type]?.label || s.type;
+                    const stackSuffix = s.techStack?.length ? ` · ${s.techStack.join(', ')}` : '';
+                    return `- ${s.target} [${typeLabel}${stackSuffix}]${s.notes ? ` : ${s.notes}` : ''}`;
+                  })
                   .join('\n');
                 onSendToAI(
                   `Here is the active engagement target scope:\n\n${inScopeList}\n\nGenerate a prioritized Pentesting & Bug Bounty Attack Plan for these assets.`
@@ -191,11 +301,13 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
           value={newType}
           onChange={setNewType}
           options={SCOPE_TYPE_OPTIONS}
+          ariaLabel="Target asset type"
           style={{ minWidth: '170px' }}
         />
         <button
           className={styles.btn}
           onClick={() => setIsInScope(!isInScope)}
+          title="Toggle whether newly added targets are authorized (In-Scope) or explicitly excluded (Out-of-Scope)"
           style={{
             color: isInScope ? '#10b981' : '#ef4444',
             borderColor: isInScope ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)',
@@ -215,38 +327,49 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
         </div>
       ) : (
         <div className={styles.scopeGrid}>
-          {scopeItems.map((item) => (
-            <div key={item.id} className={styles.scopeCard}>
-              <div className={styles.scopeHeader}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                  <Globe size={14} color="var(--accent-color)" />
-                  <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>{item.target}</span>
+          {scopeItems.map((item) => {
+            const typeMeta = SCOPE_TYPE_META[item.type] || SCOPE_TYPE_META.domain;
+            return (
+              <div key={item.id} className={styles.scopeCard}>
+                <div className={styles.scopeHeader}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <ScopeTypeIcon type={item.type} />
+                    <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>{item.target}</span>
+                  </div>
+                  <button
+                    onClick={() => handleToggleScope(item.id)}
+                    className={item.inScope ? styles.inScopeBadge : styles.outScopeBadge}
+                    style={{ cursor: 'pointer', border: 'none' }}
+                    title="Click to toggle In-Scope / Out-of-Scope"
+                  >
+                    {item.inScope ? 'IN-SCOPE' : 'OUT-OF-SCOPE'}
+                  </button>
                 </div>
-                <button
-                  onClick={() => handleToggleScope(item.id)}
-                  className={item.inScope ? styles.inScopeBadge : styles.outScopeBadge}
-                  style={{ cursor: 'pointer', border: 'none' }}
-                  title="Click to toggle In-Scope / Out-of-Scope"
-                >
-                  {item.inScope ? 'IN-SCOPE' : 'OUT-OF-SCOPE'}
-                </button>
-              </div>
 
-              {item.notes && (
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                  {item.notes}
-                </span>
-              )}
+                {item.notes && (
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                    {item.notes}
+                  </span>
+                )}
 
-              {item.techStack && item.techStack.length > 0 && (
                 <div className={styles.tagList}>
-                  {item.techStack.map((tech, i) => (
+                  <span
+                    className={styles.tag}
+                    style={{
+                      color: typeMeta.color,
+                      background: typeMeta.bg,
+                      borderColor: typeMeta.border,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {typeMeta.label}
+                  </span>
+                  {item.techStack?.map((tech, i) => (
                     <span key={i} className={styles.tag}>
                       {tech}
                     </span>
                   ))}
                 </div>
-              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.25rem' }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
@@ -261,7 +384,8 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

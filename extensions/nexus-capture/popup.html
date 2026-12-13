@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>Nexus Capture</title>
+  <style>
+    body {
+      width: 300px;
+      margin: 0;
+      padding: 12px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12px;
+    }
+
+    h1 {
+      font-size: 13px;
+      margin: 0 0 8px 0;
+      color: #38bdf8;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 4px;
+      color: #94a3b8;
+    }
+
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      margin-bottom: 10px;
+    }
+
+    .row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #e2e8f0;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    button.primary {
+      background: #0284c7;
+      border-color: #0369a1;
+      color: #fff;
+    }
+
+    .status {
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-bottom: 8px;
+    }
+  </style>
+</head>
+
+<body>
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+    <img src="icons/icon.svg" alt="Nexus AI" width="22" height="22" style="display:block;flex-shrink:0;" />
+    <h1 style="margin:0;">Nexus Capture - HAR 1.2</h1>
+  </div>
+  <div id="status" class="status">Idle • 0 exchanges captured</div>
+  <label for="hostFilter">Optional Scope Host Filter</label>
+  <input id="hostFilter" type="text" placeholder="e.g. api.target.example" />
+  <label style="display:flex;align-items:center;gap:6px;margin-bottom:10px;color:#e2e8f0;">
+    <input id="redactSecrets" type="checkbox" checked />
+    Redact Cookie / Authorization headers on export
+  </label>
+  <div class="row">
+    <button id="toggleBtn" class="primary">Start Capture</button>
+    <button id="clearBtn">Clear</button>
+  </div>
+  <div class="row">
+    <button id="exportBtn">Download HAR 1.2</button>
+    <button id="copyBtn">Copy HAR</button>
+  </div>
+  <div id="feedback" style="font-size:11px;color:#94a3b8;min-height:14px;"></div>
+  <script src="popup.js"></script>
+</body>
+
+</html>

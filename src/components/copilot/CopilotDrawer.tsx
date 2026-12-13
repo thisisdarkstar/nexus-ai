@@ -1,17 +1,11 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Sparkles,
   X,
   History,
   Plus,
-  Search,
   Trash2,
   Download,
-  Paperclip,
-  Mic,
-  MicOff,
-  Send,
-  Square,
   Maximize2,
   Minimize2,
   MessageSquare,
@@ -22,10 +16,6 @@ import {
   Terminal,
   FileCheck,
   FileText,
-  CheckCircle2,
-  UploadCloud,
-  Eye,
-  BookOpen,
   Swords,
   PanelLeftClose,
   PanelLeft,
@@ -34,14 +24,23 @@ import { Virtuoso } from 'react-virtuoso';
 import TelemetryPanel from './TelemetryPanel';
 import VaultPanel from './VaultPanel';
 import PresetsPanel from './PresetsPanel';
+import { CopilotFocusSidebar, CopilotHistoryFlyout } from './CopilotFocusSidebar';
+import CopilotInputDock from './CopilotInputDock';
 import NexusLogo from '../common/NexusLogo';
 import { useChatEngine } from '../../hooks/useChatEngine';
 import MessageItem from '../chat/MessageItem';
-import ModelMenu from '../chat/ModelMenu';
 import AttachModal from '../chat/AttachModal';
 import SkeletonBubble from '../chat/SkeletonBubble';
 import CustomSelect, { SelectOption } from '../common/CustomSelect';
-import { vaultStore, type VaultDocument } from '../../lib/rag/vaultStore';
+import { vaultStore } from '../../lib/rag/vaultStore';
+import { providerManager } from '../../lib/providers/ProviderManager';
+import { eventBus } from '../../core/bus/EventBus';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
+import {
+  buildCopilotWorkflowPrompt,
+  securityContextBuilder,
+  type CopilotWorkflowKind,
+} from '../../lib/security/SecurityContextBuilder';
 import ModelArena from './ModelArena';
 import type {
   Chat,
@@ -64,12 +63,12 @@ const COPILOT_TABS: Array<{
   icon: React.ComponentType<{ size?: number }>;
   title?: string;
 }> = [
-  { id: 'chat', label: 'Chat', icon: MessageSquare },
-  { id: 'arena', label: 'Arena', icon: Swords, title: 'Dual-Model Comparison Arena' },
-  { id: 'vault', label: 'Vault', icon: FolderArchive },
-  { id: 'presets', label: 'Presets', icon: Zap },
-  { id: 'telemetry', label: 'Telemetry', icon: Activity },
-];
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'arena', label: 'Arena', icon: Swords, title: 'Dual-Model Comparison Arena' },
+    { id: 'vault', label: 'Vault', icon: FolderArchive },
+    { id: 'presets', label: 'Presets', icon: Zap },
+    { id: 'telemetry', label: 'Telemetry', icon: Activity },
+  ];
 
 export interface SecurityPersonaPreset {
   id: string;
@@ -134,6 +133,7 @@ interface CopilotDrawerProps {
   setCurrentChatId: (id: string | null) => void;
   chats: Chat[];
   currentProjectId: string;
+  engagementName?: string;
   providerStatus: ProviderStatus;
   reloadChats: () => Promise<void>;
   settings: Settings;
@@ -147,6 +147,8 @@ interface CopilotDrawerProps {
   onDeleteChat?: (id: string) => void;
   pendingPrompt?: string | null;
   onPendingPromptConsumed?: () => void;
+  requestedTab?: 'chat' | 'arena' | 'vault' | 'presets' | 'telemetry' | null;
+  onRequestedTabConsumed?: () => void;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
 }
@@ -177,6 +179,7 @@ export default function CopilotDrawer({
   setCurrentChatId,
   chats,
   currentProjectId,
+  engagementName,
   providerStatus,
   reloadChats,
   settings,
@@ -190,6 +193,8 @@ export default function CopilotDrawer({
   onDeleteChat,
   pendingPrompt,
   onPendingPromptConsumed,
+  requestedTab,
+  onRequestedTabConsumed,
   isMaximized = false,
   onToggleMaximize,
 }: CopilotDrawerProps) {
@@ -215,19 +220,97 @@ export default function CopilotDrawer({
   );
   const [focusSidebarOpen, setFocusSidebarOpen] = useState(true);
 
+  const selectCopilotTab = useCallback((tab: CopilotTab) => {
+    setActiveCopilotTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem('nexus_copilot_active_tab', activeCopilotTab);
     } catch {
       // ignore storage errors
     }
-    setVisitedTabs((prev) => {
-      if (prev.has(activeCopilotTab)) return prev;
-      const next = new Set(prev);
-      next.add(activeCopilotTab);
-      return next;
-    });
   }, [activeCopilotTab]);
+
+  const [contextEnabled, setContextEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nexus_copilot_context_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [contextTelemetry, setContextTelemetry] = useState({
+    scopeCount: 0,
+    verifiedCount: 0,
+    unverifiedCount: 0,
+    focusLabel: '',
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nexus_copilot_context_enabled', String(contextEnabled));
+    } catch {
+      // ignore
+    }
+  }, [contextEnabled]);
+
+  useEffect(() => {
+    if (!requestedTab) return;
+    const timer = setTimeout(() => {
+      selectCopilotTab(requestedTab);
+      onRequestedTabConsumed?.();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [requestedTab, onRequestedTabConsumed, selectCopilotTab]);
+
+  useEffect(() => {
+    return eventBus.subscribe('open-arena', () => selectCopilotTab('arena'));
+  }, [selectCopilotTab]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshTelemetry = async () => {
+      try {
+        const snap = await securityContextBuilder.collectSnapshot({
+          projectId: currentProjectId,
+          engagementName,
+          activeTab: activeSecurityTab,
+        });
+        if (!active) return;
+        setContextTelemetry({
+          scopeCount: snap.scopeIn.length,
+          verifiedCount: snap.counts.verified,
+          unverifiedCount: snap.counts.unverified,
+          focusLabel: snap.activeFocus?.itemLabel || '',
+        });
+      } catch {
+        // ignore telemetry refresh errors
+      }
+    };
+    void refreshTelemetry();
+    const unsubs = [
+      eventBus.subscribe('finding:added', () => void refreshTelemetry()),
+      eventBus.subscribe('finding:updated', () => void refreshTelemetry()),
+      eventBus.subscribe('finding:deleted', () => void refreshTelemetry()),
+      eventBus.subscribe('scope:added', () => void refreshTelemetry()),
+      eventBus.subscribe('scope:deleted', () => void refreshTelemetry()),
+      eventBus.subscribe('workbench:add-finding', () => void refreshTelemetry()),
+      eventBus.subscribe('workbench:add-scope', () => void refreshTelemetry()),
+      eventBus.subscribe('checklist:updated', () => void refreshTelemetry()),
+      eventBus.subscribe('engagement:imported', () => void refreshTelemetry()),
+      securityFocusStore.subscribe(() => void refreshTelemetry()),
+    ];
+    return () => {
+      active = false;
+      unsubs.forEach((u) => u());
+    };
+  }, [currentProjectId, engagementName, activeSecurityTab]);
 
   useEffect(() => {
     vaultStore.reloadForProject();
@@ -254,37 +337,18 @@ export default function CopilotDrawer({
         setModelDetails(null);
         return;
       }
-      try {
-        const baseUrl = settings.openaiBaseUrl || 'http://127.0.0.1:11434/v1';
-        const rootUrl = baseUrl.replace(/\/v1\/?$/, '');
-        const res = await fetch(`${rootUrl}/api/tags`).catch(() => null);
-        if (res && res.ok) {
-          const json = await res.json();
-          const found = (json.models || []).find(
-            (m: any) => m.name === settings.openaiModel || m.model === settings.openaiModel
-          );
-          if (found && isMounted) {
-            setModelDetails({
-              format: found.details?.format,
-              family: found.details?.family,
-              parameterSize: found.details?.parameter_size,
-              quantization: found.details?.quantization_level,
-              sizeBytes: found.size,
-              capabilities: found.capabilities || [],
-            });
-            return;
-          }
-        }
-      } catch {
-        // ignore
+      const openai = providerManager.getOpenAIProvider();
+      const activeEp = openai?.getEndpointById(settings.activeEndpointId);
+      const details = await openai?.fetchOllamaModelDetails(activeEp, settings.openaiModel);
+      if (isMounted) {
+        setModelDetails(details ?? null);
       }
-      if (isMounted) setModelDetails(null);
     }
-    loadModelDetails();
+    void loadModelDetails();
     return () => {
       isMounted = false;
     };
-  }, [settings.provider, settings.openaiModel, settings.openaiBaseUrl]);
+  }, [settings.provider, settings.openaiModel, settings.openaiBaseUrl, settings.activeEndpointId]);
 
   const {
     messages,
@@ -292,11 +356,9 @@ export default function CopilotDrawer({
     input,
     setInput,
     isGenerating,
-    title,
     copiedIndex,
     isSttActive,
     speakingMessageIndex,
-    isLoadingChat,
     chatSystemPrompt,
     setChatSystemPrompt,
     hasQueuedPrompt,
@@ -310,13 +372,14 @@ export default function CopilotDrawer({
     handleSttToggle,
     handleSpeakMessage,
     handleSwitchBranch,
-    handleUndo,
-    handleRedo,
     cancelQueue,
   } = useChatEngine({
     currentChatId,
     setCurrentChatId,
     currentProjectId,
+    engagementName,
+    activeSecurityTab,
+    includeEngagementContext: contextEnabled,
     settings,
     reloadChats,
     voice,
@@ -414,6 +477,24 @@ export default function CopilotDrawer({
     });
   };
 
+  const handleRunWorkflow = async (kind: CopilotWorkflowKind) => {
+    const snap = await securityContextBuilder.collectSnapshot({
+      projectId: currentProjectId,
+      engagementName,
+      activeTab: activeSecurityTab,
+    });
+    const prompt = buildCopilotWorkflowPrompt(kind, snap);
+    setActiveCopilotTab('chat');
+    setInput((prev) => (prev.trim() ? `${prev.trim()}\n\n${prompt}` : prompt));
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.selectionStart = textareaRef.current.value.length;
+        textareaRef.current.selectionEnd = textareaRef.current.value.length;
+      }
+    });
+  };
+
   const handleSendMessage = (textToSend?: string) => {
     const text = (textToSend !== undefined ? textToSend : input).trim();
     if (!text) return;
@@ -473,7 +554,7 @@ export default function CopilotDrawer({
   const handleActivatePreset = (preset: SecurityPersonaPreset) => {
     setChatSystemPrompt(preset.systemPrompt);
     setInput(preset.samplePrompt);
-    setActiveCopilotTab('chat');
+    selectCopilotTab('chat');
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
     });
@@ -485,7 +566,7 @@ export default function CopilotDrawer({
         key={id}
         type="button"
         className={`${buttonClassName} ${activeCopilotTab === id ? activeClassName : ''}`}
-        onClick={() => setActiveCopilotTab(id)}
+        onClick={() => selectCopilotTab(id)}
         title={tabTitle}
       >
         <TabIcon size={13} />
@@ -508,81 +589,18 @@ export default function CopilotDrawer({
 
       {/* Full Screen Focus Studio Left Sidebar for Research Threads */}
       {isMaximized && focusSidebarOpen && (
-        <aside className={styles.focusSidebar} aria-label="Research Threads">
-          <div className={styles.focusSidebarTop}>
-            <button
-              type="button"
-              className={styles.focusNewThreadBtn}
-              onClick={() => {
-                setCurrentChatId(null);
-                setActiveCopilotTab('chat');
-              }}
-            >
-              <Plus size={14} />
-              <span>New Research Thread</span>
-            </button>
-
-            <div className={styles.historySearch}>
-              <Search size={12} color="#94a3b8" />
-              <input
-                type="text"
-                placeholder="Filter threads..."
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                aria-label="Filter research threads"
-              />
-            </div>
-          </div>
-
-          <div className={styles.focusSidebarSectionLabel}>
-            <span>Threads</span>
-            <span>{projectChats.length}</span>
-          </div>
-
-          <div className={styles.focusSidebarList}>
-            {filteredHistoryChats.length === 0 ? (
-              <div className={styles.focusSidebarEmpty}>
-                {projectChats.length === 0 ? 'No saved threads yet' : 'No matching threads'}
-              </div>
-            ) : (
-              filteredHistoryChats.map((c) => {
-                const isActive = c.id === currentChatId;
-                return (
-                  <div
-                    key={c.id}
-                    className={`${styles.focusThreadItem} ${isActive ? styles.focusThreadItemActive : ''}`}
-                    onClick={() => {
-                      setCurrentChatId(c.id);
-                      setActiveCopilotTab('chat');
-                    }}
-                    title={c.title || 'Untitled Thread'}
-                  >
-                    <MessageSquare size={13} className={styles.focusThreadIcon} />
-                    <span className={styles.focusThreadTitle}>{c.title || 'Untitled Thread'}</span>
-                    {onDeleteChat && (
-                      <button
-                        type="button"
-                        className={styles.focusThreadDeleteBtn}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteChat(c.id);
-                        }}
-                        title="Delete Thread"
-                        aria-label={`Delete ${c.title || 'thread'}`}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className={styles.focusSidebarFooter}>
-            <span className={styles.focusSidebarHint}>Esc Split View · Ctrl+J Close</span>
-          </div>
-        </aside>
+        <CopilotFocusSidebar
+          projectChatsCount={projectChats.length}
+          filteredHistoryChats={filteredHistoryChats}
+          currentChatId={currentChatId}
+          historySearch={historySearch}
+          onHistorySearchChange={setHistorySearch}
+          onSelectChat={(chatId) => {
+            setCurrentChatId(chatId);
+            selectCopilotTab('chat');
+          }}
+          onDeleteChat={onDeleteChat}
+        />
       )}
 
       <div className={styles.focusMainArea}>
@@ -609,6 +627,19 @@ export default function CopilotDrawer({
                 <ActiveTabIcon size={12} />
                 <span>{activeMeta.name}</span>
               </span>
+
+              <button
+                type="button"
+                className={styles.chip}
+                onClick={() => setContextEnabled((prev) => !prev)}
+                title="Toggle live engagement context injection (scope, findings, checklist, and active module focus)"
+              >
+                <ShieldAlert size={11} color={contextEnabled ? '#10b981' : '#64748b'} />
+                <span>
+                  Ctx: {contextEnabled ? 'ON' : 'OFF'} · {contextTelemetry.scopeCount}S /{' '}
+                  {contextTelemetry.verifiedCount}V+{contextTelemetry.unverifiedCount}U
+                </span>
+              </button>
             </div>
 
             <div className={styles.focusTabGroup} role="tablist" aria-label="Copilot workspaces">
@@ -763,64 +794,16 @@ export default function CopilotDrawer({
 
             {/* History Drawer Flyout (Split View) */}
             {historyOpen && (
-              <div className={styles.historyOverlay}>
-                <div className={styles.historyHeader}>
-                  <span className={styles.historyTitle}>Research Threads ({projectChats.length})</span>
-                  <button
-                    type="button"
-                    className={styles.iconBtn}
-                    onClick={() => setHistoryOpen(false)}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-
-                <div className={styles.historySearch}>
-                  <Search size={12} color="#94a3b8" />
-                  <input
-                    type="text"
-                    placeholder="Search conversations..."
-                    value={historySearch}
-                    onChange={(e) => setHistorySearch(e.target.value)}
-                    autoFocus
-                  />
-                </div>
-
-                <div className={styles.historyList}>
-                  {filteredHistoryChats.length === 0 ? (
-                    <div style={{ padding: '1rem', textAlign: 'center', fontSize: '0.75rem', color: '#64748b' }}>
-                      No threads found
-                    </div>
-                  ) : (
-                    filteredHistoryChats.map((c) => (
-                      <div
-                        key={c.id}
-                        className={`${styles.historyItem} ${c.id === currentChatId ? styles.historyItemActive : ''}`}
-                        onClick={() => {
-                          setCurrentChatId(c.id);
-                          setHistoryOpen(false);
-                        }}
-                      >
-                        <span className={styles.historyItemTitle}>{c.title || 'Untitled Thread'}</span>
-                        {onDeleteChat && (
-                          <button
-                            type="button"
-                            className={styles.iconBtn}
-                            style={{ width: '20px', height: '20px' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteChat(c.id);
-                            }}
-                            title="Delete Thread"
-                          >
-                            <Trash2 size={11} color="#f87171" />
-                          </button>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+              <CopilotHistoryFlyout
+                projectChatsCount={projectChats.length}
+                filteredHistoryChats={filteredHistoryChats}
+                currentChatId={currentChatId}
+                historySearch={historySearch}
+                onHistorySearchChange={setHistorySearch}
+                onSelectChat={(chatId) => setCurrentChatId(chatId)}
+                onDeleteChat={onDeleteChat}
+                onClose={() => setHistoryOpen(false)}
+              />
             )}
 
             {/* Sub-Tab Navigation Bar (Split View) */}
@@ -828,23 +811,39 @@ export default function CopilotDrawer({
           </>
         )}
 
-      <div
-        className={styles.tabPane}
-        style={{ display: activeCopilotTab === 'chat' ? 'flex' : 'none' }}
-        aria-hidden={activeCopilotTab !== 'chat'}
-      >
-        {/* Compact Security Context Bar (Split Drawer View only — Focus Mode keeps this clean in FocusBar + bottom chips) */}
+        <div
+          className={styles.tabPane}
+          style={{ display: activeCopilotTab === 'chat' ? 'flex' : 'none' }}
+          aria-hidden={activeCopilotTab !== 'chat'}
+        >
+          {/* Compact Security Context Bar (Split Drawer View only - Focus Mode keeps this clean in FocusBar + bottom chips) */}
           {!isMaximized && (
             <div className={styles.contextBar}>
               <div className={styles.contextBarInner}>
                 <div className={styles.contextHeader}>
                   <span className={styles.contextPill}>
                     <ActiveTabIcon size={12} />
-                    <span>Active: {activeMeta.name}</span>
+                    <span>
+                      Active: {activeMeta.name}
+                      {contextTelemetry.focusLabel ? ` · ${contextTelemetry.focusLabel}` : ''}
+                    </span>
                   </span>
-                  <span className={styles.contextModelLabel}>
-                    {settings.provider === 'openai' ? settings.openaiModel || 'OpenAI' : 'Gemini Nano'}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className={styles.chip}
+                      onClick={() => setContextEnabled((prev) => !prev)}
+                      title="Toggle automatic live engagement telemetry injection into AI prompts"
+                    >
+                      <span>
+                        Ctx {contextEnabled ? 'ON' : 'OFF'} · {contextTelemetry.scopeCount}S/
+                        {contextTelemetry.verifiedCount}V+{contextTelemetry.unverifiedCount}U
+                      </span>
+                    </button>
+                    <span className={styles.contextModelLabel}>
+                      {settings.provider === 'openai' ? settings.openaiModel || 'OpenAI' : 'Gemini Nano'}
+                    </span>
+                  </div>
                 </div>
 
                 {messages.length > 0 && (
@@ -861,6 +860,30 @@ export default function CopilotDrawer({
                         <span>{sug}</span>
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className={styles.chip}
+                      onClick={() => void handleRunWorkflow('correlate_findings')}
+                      title="Correlate findings & attack chains across persisted assets"
+                    >
+                      <span>Correlate</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.chip}
+                      onClick={() => void handleRunWorkflow('coverage_gaps')}
+                      title="Identify missing OWASP & scope test coverage"
+                    >
+                      <span>Coverage Gaps</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.chip}
+                      onClick={() => void handleRunWorkflow('executive_summary')}
+                      title="Generate grounded Executive Summary distinguishing verified vs unverified findings"
+                    >
+                      <span>Exec Summary</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -893,6 +916,30 @@ export default function CopilotDrawer({
                       <span>{sug}</span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className={styles.suggestionCard}
+                    onClick={() => void handleRunWorkflow('explain_selected_finding')}
+                  >
+                    <ShieldAlert size={12} color="#38bdf8" />
+                    <span>Root Cause Selected Finding</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.suggestionCard}
+                    onClick={() => void handleRunWorkflow('analyze_http_exchange')}
+                  >
+                    <Terminal size={12} color="#f59e0b" />
+                    <span>Audit Active HTTP Request</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.suggestionCard}
+                    onClick={() => void handleRunWorkflow('coverage_gaps')}
+                  >
+                    <FileCheck size={12} color="#a855f7" />
+                    <span>Find Missing OWASP Coverage</span>
+                  </button>
                 </div>
               </div>
             ) : (
@@ -942,183 +989,107 @@ export default function CopilotDrawer({
             )}
           </div>
 
-      {/* Dedicated Integrated Bottom Input Dock */}
-      <div className={styles.inputDock}>
-        {isMaximized && messages.length > 0 && activeMeta.suggestions.length > 0 && (
-          <div className={styles.focusQuickChips}>
-            {activeMeta.suggestions.slice(0, 3).map((sug, idx) => (
-              <button
-                key={idx}
-                type="button"
-                className={styles.chip}
-                onClick={() => handleQuickChipClick(sug)}
-                title={sug}
-              >
-                <Sparkles size={10} color="#38bdf8" />
-                <span>{sug}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {hasQueuedPrompt && (
-          <div className={styles.queuedPill}>
-            <span className={styles.queuedDot} />
-            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              Queued: {queuedPromptDisplay}
-            </span>
-            <button
-              type="button"
-              onClick={cancelQueue}
-              style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: '0.7rem' }}
-            >
-              Cancel
-            </button>
-          </div>
-        )}
-
-        <div className={styles.inputCard}>
-          <textarea
-            ref={textareaRef}
-            className={styles.textarea}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
+          <CopilotInputDock
+            isMaximized={isMaximized}
+            hasMessages={messages.length > 0}
+            activeTabName={activeMeta.name}
+            suggestions={activeMeta.suggestions}
+            hasQueuedPrompt={hasQueuedPrompt}
+            queuedPromptDisplay={queuedPromptDisplay}
+            input={input}
+            isGenerating={isGenerating}
+            isSttActive={isSttActive}
+            providerStatus={providerStatus}
+            settings={settings}
+            availableModels={availableModels}
+            textareaRef={textareaRef}
+            onInputChange={setInput}
             onKeyDown={handleKeyDown}
-            placeholder={`Ask Copilot about ${activeMeta.name}...`}
-            rows={1}
+            onQuickChipClick={handleQuickChipClick}
+            onCancelQueue={cancelQueue}
+            onOpenAttach={() => setAttachModalOpen(true)}
+            onToggleStt={handleSttToggle}
+            onModelChange={onModelChange}
+            onStop={handleStop}
+            onSend={handleSendMessage}
           />
+        </div>
 
-          <div className={styles.inputToolbar}>
-            <div className={styles.toolbarLeft}>
-              <button
-                type="button"
-                className={styles.toolBtn}
-                onClick={() => setAttachModalOpen(true)}
-                title="Attach files or logs"
-              >
-                <Paperclip size={14} />
-              </button>
-
-              <button
-                type="button"
-                className={`${styles.toolBtn} ${isSttActive ? styles.micActive : ''}`}
-                onClick={handleSttToggle}
-                title={isSttActive ? 'Stop listening' : 'Voice dictation'}
-              >
-                {isSttActive ? <MicOff size={14} /> : <Mic size={14} />}
-              </button>
-
-              <ModelMenu
-                settings={settings}
+        {/* Dual-Model Comparison Arena (kept alive once visited so running comparisons survive tab switches) */}
+        {visitedTabs.has('arena') && (
+          <div
+            className={styles.tabPane}
+            style={{ display: activeCopilotTab === 'arena' ? 'flex' : 'none' }}
+            aria-hidden={activeCopilotTab !== 'arena'}
+          >
+            <div className={`${styles.subTabContent} ${styles.subTabContentWide}`}>
+              <ModelArena
                 availableModels={availableModels}
-                isGenerating={isGenerating}
-                onModelChange={onModelChange}
-                triggerClassName={isMaximized ? styles.modelTriggerMaximized : ''}
+                currentModel={settings.openaiModel || ''}
+                settings={settings}
+                onAdoptResponse={(content, modelName) => {
+                  selectCopilotTab('chat');
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      role: 'ai',
+                      content: `*(Adopted from ${modelName} in Model Arena)*\n\n${content}`,
+                      createdAt: Date.now(),
+                    },
+                  ]);
+                }}
               />
             </div>
-
-            <div className={styles.toolbarRight}>
-              {isGenerating ? (
-                <button
-                  type="button"
-                  className={styles.stopBtn}
-                  onClick={handleStop}
-                  title="Stop generating response"
-                >
-                  <Square size={12} fill="currentColor" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={styles.sendBtn}
-                  disabled={!input.trim() || providerStatus.state !== 'ready'}
-                  onClick={() => handleSendMessage(input)}
-                  title="Send to Copilot (Enter)"
-                >
-                  <Send size={13} />
-                </button>
-              )}
-            </div>
           </div>
-        </div>
-      </div>
-      </div>
+        )}
 
-      {/* Dual-Model Comparison Arena (kept alive once visited so running comparisons survive tab switches) */}
-      {visitedTabs.has('arena') && (
-        <div
-          className={styles.tabPane}
-          style={{ display: activeCopilotTab === 'arena' ? 'flex' : 'none' }}
-          aria-hidden={activeCopilotTab !== 'arena'}
-        >
-          <div className={`${styles.subTabContent} ${styles.subTabContentWide}`}>
-            <ModelArena
-              availableModels={availableModels}
-              currentModel={settings.openaiModel || ''}
-              settings={settings}
-              onAdoptResponse={(content, modelName) => {
-                setActiveCopilotTab('chat');
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    role: 'ai',
-                    content: `*(Adopted from ${modelName} in Model Arena)*\n\n${content}`,
-                    createdAt: Date.now(),
-                  },
-                ]);
-              }}
+        {/* Engagement Document & Evidence Vault */}
+        {visitedTabs.has('vault') && (
+          <div
+            className={styles.tabPane}
+            style={{ display: activeCopilotTab === 'vault' ? 'flex' : 'none' }}
+            aria-hidden={activeCopilotTab !== 'vault'}
+          >
+            <VaultPanel
+              activeWorkbenchName={activeMeta.name}
+              hasCustomSystemPrompt={Boolean(chatSystemPrompt)}
+              messageCount={messages.length}
             />
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Engagement Document & Evidence Vault */}
-      {visitedTabs.has('vault') && (
-        <div
-          className={styles.tabPane}
-          style={{ display: activeCopilotTab === 'vault' ? 'flex' : 'none' }}
-          aria-hidden={activeCopilotTab !== 'vault'}
-        >
-          <VaultPanel
-            activeWorkbenchName={activeMeta.name}
-            hasCustomSystemPrompt={Boolean(chatSystemPrompt)}
-            messageCount={messages.length}
-          />
-        </div>
-      )}
+        {/* Security Personas & Presets */}
+        {visitedTabs.has('presets') && (
+          <div
+            className={styles.tabPane}
+            style={{ display: activeCopilotTab === 'presets' ? 'flex' : 'none' }}
+            aria-hidden={activeCopilotTab !== 'presets'}
+          >
+            <PresetsPanel
+              presets={SECURITY_PERSONA_PRESETS}
+              chatSystemPrompt={chatSystemPrompt}
+              onActivatePreset={handleActivatePreset}
+            />
+          </div>
+        )}
 
-      {/* Security Personas & Presets */}
-      {visitedTabs.has('presets') && (
-        <div
-          className={styles.tabPane}
-          style={{ display: activeCopilotTab === 'presets' ? 'flex' : 'none' }}
-          aria-hidden={activeCopilotTab !== 'presets'}
-        >
-          <PresetsPanel
-            presets={SECURITY_PERSONA_PRESETS}
-            chatSystemPrompt={chatSystemPrompt}
-            onActivatePreset={handleActivatePreset}
-          />
-        </div>
-      )}
-
-      {/* Model & Hardware Telemetry */}
-      {visitedTabs.has('telemetry') && (
-        <div
-          className={styles.tabPane}
-          style={{ display: activeCopilotTab === 'telemetry' ? 'flex' : 'none' }}
-          aria-hidden={activeCopilotTab !== 'telemetry'}
-        >
-          <TelemetryPanel
-            settings={settings}
-            modelDetails={modelDetails}
-            estimatedTokens={estimatedTokens}
-            contextLimit={contextLimit}
-            contextPercent={contextPercent}
-            onSettingsChange={onSettingsChange}
-          />
-        </div>
-      )}
+        {/* Model & Hardware Telemetry */}
+        {visitedTabs.has('telemetry') && (
+          <div
+            className={styles.tabPane}
+            style={{ display: activeCopilotTab === 'telemetry' ? 'flex' : 'none' }}
+            aria-hidden={activeCopilotTab !== 'telemetry'}
+          >
+            <TelemetryPanel
+              settings={settings}
+              modelDetails={modelDetails}
+              estimatedTokens={estimatedTokens}
+              contextLimit={contextLimit}
+              contextPercent={contextPercent}
+              onSettingsChange={onSettingsChange}
+            />
+          </div>
+        )}
 
       </div>
 

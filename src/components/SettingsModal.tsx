@@ -11,10 +11,10 @@ import {
   Eye,
   EyeOff,
   Plus,
-  RotateCw,
-  ShieldCheck,
 } from 'lucide-react';
 import CustomSelect from './common/CustomSelect';
+import ExecutionPolicySection from './settings/ExecutionPolicySection';
+import CompanionRunnerSection from './settings/CompanionRunnerSection';
 import { db } from '../lib/db';
 import { clearApiKeys } from '../lib/apiKeyStore';
 import { fetchWithTimeout } from '../lib/providers/fetchWithTimeout';
@@ -147,7 +147,6 @@ export default function SettingsModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setAuditLogs(executionPolicyGuard.getAuditLogs());
     return executionPolicyGuard.subscribeAudit(() => setAuditLogs(executionPolicyGuard.getAuditLogs()));
   }, []);
 
@@ -191,9 +190,9 @@ export default function SettingsModal({
               controller.signal
             );
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
+            const data = (await res.json()) as { data?: Array<{ id: string }> };
             const list = data.data || [];
-            return list.map((m: any) => ({
+            return list.map((m) => ({
               id: m.id,
               endpointId: ep.id,
               endpointName: ep.name,
@@ -208,9 +207,7 @@ export default function SettingsModal({
         });
         if (all.length > 0) {
           setAvailableModels(all);
-          if (!openaiModel) {
-            setOpenaiModel(all[0].id);
-          }
+          setOpenaiModel((prev) => prev || all[0].id);
         }
       };
       fetchAll();
@@ -230,7 +227,7 @@ export default function SettingsModal({
       });
       const latency = Math.round(performance.now() - startTime);
       if (res.ok) {
-        const data = await res.json();
+        const data = (await res.json()) as { data?: Array<{ id: string }> };
         const list = data.data || [];
         const count = list.length;
         setTestStatus((prev) => ({
@@ -240,7 +237,7 @@ export default function SettingsModal({
         toast('success', `${ep.name}: Connected (${latency}ms, ${count} models)`);
         setAvailableModels((prev) => {
           const others = prev.filter((m) => m.endpointId !== ep.id);
-          const newModels = list.map((m: any) => ({
+          const newModels = list.map((m) => ({
             id: m.id,
             endpointId: ep.id,
             endpointName: ep.name,
@@ -688,100 +685,16 @@ export default function SettingsModal({
             </div>
           </div>
 
-          <div className={styles.section}>
-            <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>
-                <ShieldCheck size={14} /> Execution Policy &amp; Audit
-              </h3>
-              <span className={styles.voiceCount}>
-                {auditLogs.length} event{auditLogs.length !== 1 ? 's' : ''} this session
-              </span>
-            </div>
+          <ExecutionPolicySection
+            policy={policy}
+            auditLogs={auditLogs}
+            onUpdatePolicy={updatePolicy}
+            onApplyPolicy={handleApplyPolicy}
+            onResetBudget={handleResetBudget}
+            onClearAudit={handleClearAudit}
+          />
 
-            <div className={styles.policyGrid}>
-              <div className={styles.fieldGroup}>
-                <label className={styles.apiLabel}>Requests / second / domain</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={policy.maxRequestsPerSecondPerDomain}
-                  onChange={(e) =>
-                    updatePolicy({
-                      maxRequestsPerSecondPerDomain: Math.max(1, parseInt(e.target.value, 10) || 1),
-                    })
-                  }
-                  className={styles.apiInput}
-                />
-              </div>
-              <div className={styles.fieldGroup}>
-                <label className={styles.apiLabel}>Session request budget</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={100000}
-                  value={policy.maxSessionRequestBudget}
-                  onChange={(e) =>
-                    updatePolicy({
-                      maxSessionRequestBudget: Math.max(1, parseInt(e.target.value, 10) || 1),
-                    })
-                  }
-                  className={styles.apiInput}
-                />
-              </div>
-              <label className={styles.policyToggleRow}>
-                <input
-                  type="checkbox"
-                  checked={policy.allowLocalhostFixtures}
-                  onChange={(e) => updatePolicy({ allowLocalhostFixtures: e.target.checked })}
-                />
-                <span>Allow localhost fixtures (local testing only)</span>
-              </label>
-              <label className={styles.policyToggleRow}>
-                <input
-                  type="checkbox"
-                  checked={policy.enforceApprovalForMutating}
-                  onChange={(e) => updatePolicy({ enforceApprovalForMutating: e.target.checked })}
-                />
-                <span>Require explicit approval for mutating HTTP methods</span>
-              </label>
-            </div>
-
-            <p className={styles.policyHelp}>
-              These limits apply to Workflow Studio replay and HTTP Studio dispatch. Audit events are kept in memory
-              for this browser session only and are never included in backups.
-            </p>
-
-            <div className={styles.policyActions}>
-              <button type="button" onClick={handleApplyPolicy} className={styles.dataBtn}>
-                <ShieldCheck size={14} /> Apply now
-              </button>
-              <button type="button" onClick={handleResetBudget} className={styles.dataBtn}>
-                <RotateCw size={14} /> Reset budget
-              </button>
-              <button type="button" onClick={handleClearAudit} className={styles.wipeBtn}>
-                Clear audit log
-              </button>
-            </div>
-
-            <div className={styles.auditTable}>
-              {auditLogs.length === 0 ? (
-                <div className={styles.auditEmpty}>No execution policy decisions recorded yet.</div>
-              ) : (
-                auditLogs.slice(0, 50).map((log) => (
-                  <div key={log.id} className={styles.auditRow}>
-                    <span className={styles.auditTime}>{new Date(log.timestamp).toLocaleTimeString()}</span>
-                    <span className={styles.auditMethod}>{log.method}</span>
-                    <span className={styles.auditUrl} title={log.url}>{log.url}</span>
-                    <span className={`${styles.auditBadge} ${log.allowed ? '' : styles.auditBadgeBlocked}`}>
-                      {log.allowed ? 'ALLOWED' : log.rejectionCode || 'BLOCKED'}
-                    </span>
-                    <span className={styles.auditReason} title={log.reason}>{log.initiator}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <CompanionRunnerSection />
 
           <div className={styles.section}>
             <h3 className={styles.sectionTitle}>Data Management</h3>

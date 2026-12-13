@@ -8,15 +8,17 @@ import {
   ZoomOut,
   Maximize2,
 } from 'lucide-react';
-import { getActiveProjectId } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
 import { AssetGraph } from '../../domain/graph/AssetGraph';
 import type { GraphNode, GraphEdge, AssetNodeType } from '../../domain/graph/types';
 import { prioritizationEngine } from '../../domain/prioritization/PrioritizationEngine';
 import { storageManager } from '../../core/storage/StorageManager';
 import { eventBus } from '../../core/bus/EventBus';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { useToast } from '../../lib/toast';
 import CustomSelect from '../common/CustomSelect';
-import type { ReconAsset, ScopeItem, SecurityTab } from '../../types';
+import ExplorationGraphViewer from './ExplorationGraphViewer';
+import type { ReconAsset, ScopeItem, SecurityTab, VAPTReport, VulnerabilityFinding } from '../../types';
 import styles from './AssetGraphViewer.module.css';
 
 interface AssetGraphViewerProps {
@@ -47,10 +49,40 @@ const FILTER_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'ALL', label: 'All Node Entities' },
   { value: 'domain', label: 'Domains' },
   { value: 'subdomain', label: 'Subdomains' },
+  { value: 'ip_address', label: 'IP Addresses' },
+  { value: 'port_service', label: 'Ports & Services' },
   { value: 'http_endpoint', label: 'HTTP Endpoints' },
   { value: 'parameter', label: 'Parameters' },
   { value: 'technology', label: 'Technologies' },
+  { value: 'source_file', label: 'Source Files' },
   { value: 'finding', label: 'Findings' },
+];
+
+const DEMO_SAMPLE_ASSETS: ReconAsset[] = [
+  {
+    id: 'a1',
+    url: 'https://api.acme.corp/v1/auth/login?redirect=/dashboard&scope=admin',
+    host: 'api.acme.corp',
+    technologies: ['Node.js', 'Express', 'JWT'],
+    riskScore: 'high',
+    statusCode: 200,
+  },
+  {
+    id: 'a2',
+    url: 'https://api.acme.corp/actuator/env',
+    host: 'api.acme.corp',
+    technologies: ['Spring Boot Actuator', 'Java'],
+    riskScore: 'critical',
+    statusCode: 200,
+  },
+  {
+    id: 'a3',
+    url: 'https://staging.acme.corp/users/{id}',
+    host: 'staging.acme.corp',
+    technologies: ['PostgreSQL', 'Python'],
+    riskScore: 'medium',
+    statusCode: 200,
+  },
 ];
 
 export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) {
@@ -77,6 +109,9 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
   const draggedNode = useRef<SimNode | null>(null);
   const alphaRef = useRef<number>(1.0);
   const animFrameRef = useRef<number | null>(null);
+  const scheduleRenderRef = useRef<() => void>(() => {});
+  const [showSampleTopology, setShowSampleTopology] = useState(false);
+  const [viewMode, setViewMode] = useState<'asset' | 'exploration'>('asset');
 
   // ResizeObserver for dynamic canvas sizing
   useEffect(() => {
@@ -94,60 +129,60 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
     };
 
     updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
     return () => ro.disconnect();
   }, []);
 
-  // Initialize and populate graph data
-  const loadGraphData = useCallback(async () => {
+  // Initialize and populate graph data from canonical engagement stores
+  const loadGraphData = useCallback(async (forceDemo = false) => {
     let assets: ReconAsset[] = [];
     let scopeRules: ScopeItem[] = [];
+    let findings: VulnerabilityFinding[] = [];
 
     try {
-      const storedAssets = await storageManager.getAssets(projectId);
+      const [storedAssets, storedScope, idbFindings] = await Promise.all([
+        storageManager.getAssets(projectId),
+        storageManager.getScope(projectId),
+        storageManager.getFindings(projectId),
+      ]);
+
       if (storedAssets && storedAssets.length > 0) {
         assets = storedAssets as unknown as ReconAsset[];
-      } else {
-        // Fallback demo surface if storage is empty
-        assets = [
-          {
-            id: 'a1',
-            url: 'https://api.acme.corp/v1/auth/login?redirect=/dashboard&scope=admin',
-            host: 'api.acme.corp',
-            technologies: ['Node.js', 'Express', 'JWT'],
-            riskScore: 'high',
-            statusCode: 200,
-          },
-          {
-            id: 'a2',
-            url: 'https://api.acme.corp/actuator/env',
-            host: 'api.acme.corp',
-            technologies: ['Spring Boot Actuator', 'Java'],
-            riskScore: 'critical',
-            statusCode: 200,
-          },
-          {
-            id: 'a3',
-            url: 'https://staging.acme.corp/users/{id}',
-            host: 'staging.acme.corp',
-            technologies: ['PostgreSQL', 'Python'],
-            riskScore: 'medium',
-            statusCode: 200,
-          },
-        ];
+      } else if (forceDemo || showSampleTopology) {
+        assets = DEMO_SAMPLE_ASSETS;
       }
 
-      const storedScope = await storageManager.getScope(projectId);
       if (storedScope && storedScope.length > 0) {
         scopeRules = storedScope;
       }
+
+      const mergedFindings = new Map<string, VulnerabilityFinding>();
+      for (const f of idbFindings as unknown as VulnerabilityFinding[]) {
+        mergedFindings.set(f.id, f);
+      }
+      try {
+        const rawReport = projectLocalStorage.getItem('nexus_security_report');
+        if (rawReport) {
+          const parsedReport = JSON.parse(rawReport) as Partial<VAPTReport>;
+          for (const f of parsedReport.findings || []) {
+            mergedFindings.set(f.id, { ...mergedFindings.get(f.id), ...f });
+          }
+        }
+      } catch {
+        // ignore parse errors
+      }
+      findings = Array.from(mergedFindings.values());
     } catch {
-      // ignore
+      // ignore read errors
     }
 
     graph.clear();
     graph.buildFromFlatAssets(assets, projectId, scopeRules);
+    if (findings.length > 0) {
+      graph.attachFindings(findings, projectId);
+    }
 
     const rawNodes = graph.getAllNodes();
     const rawEdges = graph.getAllEdges();
@@ -158,12 +193,13 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
     // Distribute nodes in concentric rings by entity type
     const simNodes: SimNode[] = rawNodes.map((n, i) => {
       let baseRadius = 80;
-      if (n.type === 'domain') baseRadius = 20;
-      else if (n.type === 'subdomain') baseRadius = 110;
-      else if (n.type === 'http_endpoint') baseRadius = 180;
-      else if (n.type === 'parameter') baseRadius = 240;
-      else if (n.type === 'technology') baseRadius = 150;
-      else if (n.type === 'finding') baseRadius = 210;
+      if (n.type === 'domain' || n.type === 'ip_address') baseRadius = 25;
+      else if (n.type === 'subdomain') baseRadius = 95;
+      else if (n.type === 'port_service') baseRadius = 130;
+      else if (n.type === 'http_endpoint') baseRadius = 175;
+      else if (n.type === 'parameter') baseRadius = 235;
+      else if (n.type === 'technology' || n.type === 'source_file') baseRadius = 155;
+      else if (n.type === 'finding') baseRadius = 215;
 
       const angle = (i / Math.max(1, rawNodes.length)) * 2 * Math.PI + (Math.random() - 0.5) * 0.4;
       const radius = baseRadius + (Math.random() - 0.5) * 30;
@@ -181,10 +217,24 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
     setNodes(simNodes);
     setEdges(rawEdges);
     setSelectedNodeId(simNodes[0]?.id || null);
-  }, [graph, canvasDimensions.width, canvasDimensions.height, projectId]);
+  }, [graph, canvasDimensions.width, canvasDimensions.height, projectId, showSampleTopology]);
 
   useEffect(() => {
-    loadGraphData();
+    const timer = setTimeout(() => {
+      void loadGraphData();
+    }, 0);
+    const unsubs = [
+      eventBus.subscribe('finding:added', () => void loadGraphData()),
+      eventBus.subscribe('finding:updated', () => void loadGraphData()),
+      eventBus.subscribe('finding:deleted', () => void loadGraphData()),
+      eventBus.subscribe('recon:assets-added', () => void loadGraphData()),
+      eventBus.subscribe('scope:added', () => void loadGraphData()),
+      eventBus.subscribe('engagement:imported', () => void loadGraphData()),
+    ];
+    return () => {
+      clearTimeout(timer);
+      unsubs.forEach((u) => u());
+    };
   }, [loadGraphData]);
 
   // Stable Force-Directed Simulation Loop
@@ -367,14 +417,39 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
       }
 
       ctx.restore();
-      animFrameRef.current = requestAnimationFrame(render);
+
+      // Stop continuous rAF loop once physics cools down & no node is dragged (fixes ARCH-10 CPU spin)
+      if (alphaRef.current > 0.015 || draggedNode.current !== null || isDragging.current) {
+        animFrameRef.current = requestAnimationFrame(render);
+      } else {
+        animFrameRef.current = null;
+      }
     };
 
+    const scheduleRender = () => {
+      if (!running || document.hidden) return;
+      if (animFrameRef.current === null) {
+        animFrameRef.current = requestAnimationFrame(render);
+      }
+    };
+    scheduleRenderRef.current = scheduleRender;
+
+    const handleVisibility = () => {
+      if (!document.hidden && alphaRef.current > 0.015) {
+        scheduleRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     render();
 
     return () => {
       running = false;
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      scheduleRenderRef.current = () => {};
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
     };
   }, [nodes, edges, selectedNodeId, searchQuery, filterType, canvasDimensions.width, canvasDimensions.height]);
 
@@ -406,6 +481,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
         draggedNode.current = n;
         setSelectedNodeId(n.id);
         alphaRef.current = 0.3; // Wake simulation for smooth reaction
+        scheduleRenderRef.current();
         return;
       }
     }
@@ -416,6 +492,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
       x: e.clientX - panOffset.current.x,
       y: e.clientY - panOffset.current.y,
     };
+    scheduleRenderRef.current();
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -426,6 +503,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
       draggedNode.current.vx = 0;
       draggedNode.current.vy = 0;
       alphaRef.current = 0.25;
+      scheduleRenderRef.current();
       return;
     }
 
@@ -434,6 +512,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
         x: e.clientX - dragStart.current.x,
         y: e.clientY - dragStart.current.y,
       };
+      scheduleRenderRef.current();
     }
   };
 
@@ -447,6 +526,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
     const factor = e.deltaY < 0 ? 1.08 : 0.92;
     const newZoom = Math.max(0.3, Math.min(3, zoomScale.current * factor));
     zoomScale.current = newZoom;
+    scheduleRenderRef.current();
   };
 
   const handleZoom = (direction: 'in' | 'out' | 'reset') => {
@@ -458,6 +538,7 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
       zoomScale.current = 1.0;
       panOffset.current = { x: 0, y: 0 };
     }
+    scheduleRenderRef.current();
   };
 
   const selectedNode = useMemo(() => {
@@ -491,8 +572,22 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
         <div className={styles.actions}>
           <button
             type="button"
+            className={`${styles.btn} ${viewMode === 'asset' ? styles.btnPrimary : ''}`}
+            onClick={() => setViewMode('asset')}
+          >
+            Asset Graph
+          </button>
+          <button
+            type="button"
+            className={`${styles.btn} ${viewMode === 'exploration' ? styles.btnPrimary : ''}`}
+            onClick={() => setViewMode('exploration')}
+          >
+            Exploration & Coverage
+          </button>
+          <button
+            type="button"
             className={styles.btn}
-            onClick={loadGraphData}
+            onClick={() => void loadGraphData()}
             title="Reload attack surface graph from IndexedDB"
           >
             <RotateCcw size={13} /> Re-Sync
@@ -513,6 +608,10 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
         </div>
       </div>
 
+      {viewMode === 'exploration' ? (
+        <ExplorationGraphViewer />
+      ) : (
+        <>
       {/* Toolbar */}
       <div className={styles.toolbar}>
         <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -550,6 +649,36 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
             onMouseUp={handleMouseUp}
             onWheel={handleWheel}
           />
+
+          {nodes.length === 0 && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.6rem',
+                padding: '1.5rem',
+                textAlign: 'center',
+                color: '#94a3b8',
+                fontSize: '0.82rem',
+              }}
+            >
+              <div>No discovered assets or findings persisted for this engagement yet.</div>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => {
+                  setShowSampleTopology(true);
+                  void loadGraphData(true);
+                }}
+              >
+                Load Sample Topology
+              </button>
+            </div>
+          )}
 
           {/* Zoom & Pan Overlay Controls */}
           <div className={styles.zoomControls}>
@@ -670,16 +799,16 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
                 onClick={() => {
-                  eventBus.publish('finding:added', {
-                    finding: {
-                      id: `FIND-${Date.now()}`,
-                      title: `Security Gap identified on ${selectedNode.label}`,
-                      severity: prioritizedInfo?.priorityLevel || 'medium',
-                      targetEndpoint: selectedNode.label,
-                      description: `Identified via Relational Attack Surface Graph.\nPriority Rationale:\n${prioritizedInfo?.rationales.join('\n')}`,
-                      remediation: 'Verify authorization checks and defensive boundary controls.',
-                      status: 'open',
-                    },
+                  workbenchBridge.addFinding({
+                    id: `FIND-${Date.now()}`,
+                    title: `Security Gap identified on ${selectedNode.label}`,
+                    severity: prioritizedInfo?.priorityLevel || 'medium',
+                    targetEndpoint: selectedNode.label,
+                    description: `Identified via Relational Attack Surface Graph.\nPriority Rationale:\n${prioritizedInfo?.rationales.join('\n')}`,
+                    remediation: 'Verify authorization checks and defensive boundary controls.',
+                    status: 'open',
+                    verificationStatus: 'heuristic',
+                    sourceTool: 'asset_graph',
                   });
                   toast('success', `Filed finding for '${selectedNode.label}' into Report Studio!`);
                 }}
@@ -694,6 +823,8 @@ export default function AssetGraphViewer({ onSendToAI }: AssetGraphViewerProps) 
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

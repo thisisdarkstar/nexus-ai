@@ -189,8 +189,26 @@ export function parseJWT(token: string): DecodedJWT | null {
     if (alg === 'none') {
       warnings.push('CRITICAL: Token uses "none" algorithm (Signature verification bypassed).');
     }
-    if (alg === 'hs256' && header.typ === 'JWT') {
-      warnings.push('INFO: Symmetric HMAC (HS256) detected. Ensure secret key has high entropy (>256 bits).');
+    if (alg.startsWith('hs')) {
+      warnings.push(`INFO: Symmetric HMAC (${header.alg}) detected. Ensure secret key has high entropy (>256 bits).`);
+    } else if (alg.startsWith('rs') || alg.startsWith('es') || alg.startsWith('ps')) {
+      warnings.push(`INFO: Asymmetric algorithm (${header.alg}) - verify server rejects HS256 key-confusion tokens.`);
+    }
+
+    if (typeof header.jku === 'string' && header.jku.trim()) {
+      warnings.push(`CRITICAL (CWE-347): Embedded "jku" header URL (${header.jku}) can lead to SSRF / untrusted key injection.`);
+    }
+    if (typeof header.x5u === 'string' && header.x5u.trim()) {
+      warnings.push(`CRITICAL (CWE-347): Embedded "x5u" X.509 URI (${header.x5u}) can lead to SSRF / arbitrary certificate fetch.`);
+    }
+    if (header.jwk && typeof header.jwk === 'object') {
+      warnings.push('HIGH (CWE-347): Inline "jwk" public key header present - ensure server validates against trusted key allowlist.');
+    }
+    if (typeof header.kid === 'string') {
+      const kid = header.kid;
+      if (/\.\.[/\\]|;|'|"|\bUNION\b|\bSELECT\b/i.test(kid)) {
+        warnings.push(`HIGH: Suspicious "kid" header characters (${kid}) - test for path traversal or SQLi in key lookup.`);
+      }
     }
 
     let isExpired = false;
@@ -206,6 +224,10 @@ export function parseJWT(token: string): DecodedJWT | null {
       }
     } else {
       warnings.push('WARNING: No expiration claim ("exp") found in payload.');
+    }
+
+    if (typeof payload.nbf === 'number' && Date.now() < payload.nbf * 1000) {
+      warnings.push(`WARNING: Token not valid before ${new Date(payload.nbf * 1000).toUTCString()} ("nbf" claim in future).`);
     }
 
     if (payload.iat && typeof payload.iat === 'number') {
@@ -224,6 +246,80 @@ export function parseJWT(token: string): DecodedJWT | null {
     };
   } catch {
     return null;
+  }
+}
+
+function base64UrlToBytes(segment: string): Uint8Array<ArrayBuffer> {
+  let b64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Verifies an HS256 / HS384 / HS512 JWT HMAC signature offline in-browser
+ * using WebCrypto `crypto.subtle` (constant-time `verify`).
+ */
+export async function verifyJwtHmacSignature(
+  token: string,
+  secret: string
+): Promise<{ valid: boolean; reason: string }> {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || !parts[2]) {
+    return { valid: false, reason: 'JWT must contain 3 segments (header.payload.signature).' };
+  }
+  const parsed = parseJWT(token);
+  if (!parsed) {
+    return { valid: false, reason: 'Malformed JWT header or payload encoding.' };
+  }
+  const alg = String(parsed.algorithm || '').toUpperCase();
+  const hashAlg =
+    alg === 'HS256'
+      ? 'SHA-256'
+      : alg === 'HS384'
+        ? 'SHA-384'
+        : alg === 'HS512'
+          ? 'SHA-512'
+          : null;
+  if (!hashAlg) {
+    return {
+      valid: false,
+      reason: `WebCrypto offline HMAC verification supports HS256/HS384/HS512 (got "${alg || 'unknown'}").`,
+    };
+  }
+  if (!secret) {
+    return { valid: false, reason: 'Enter a candidate HMAC secret to verify.' };
+  }
+
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) {
+      return { valid: false, reason: 'WebCrypto SubtleCrypto is unavailable in this environment.' };
+    }
+    const enc = new TextEncoder();
+    const key = await subtle.importKey(
+      'raw',
+      enc.encode(secret),
+      { name: 'HMAC', hash: hashAlg },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToBytes(parts[2]);
+    const signingInput = enc.encode(`${parts[0]}.${parts[1]}`);
+    const valid = await subtle.verify('HMAC', key, sigBytes, signingInput);
+    return valid
+      ? { valid: true, reason: `Valid ${alg} signature verified with supplied secret.` }
+      : { valid: false, reason: `Invalid ${alg} signature for supplied secret.` };
+  } catch (err) {
+    return {
+      valid: false,
+      reason: `Signature verification error: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 

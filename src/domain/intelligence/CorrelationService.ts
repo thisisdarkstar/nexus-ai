@@ -30,8 +30,6 @@ export class CorrelationService {
     const results: CorrelatedObservation[] = [];
     const urlLower = asset.url.toLowerCase();
     const flags = asset.highInterestFlags || [];
-    const techs = asset.technologies || [];
-    const techSet = new Set(techs.map((t) => t.toLowerCase()));
 
     // 1. Spring Boot Actuator
     if (flags.some((f) => f.includes('Spring')) || urlLower.includes('/actuator')) {

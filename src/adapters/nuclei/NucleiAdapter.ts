@@ -69,6 +69,8 @@ export class NucleiAdapter implements ScannerAdapter {
           description: `${description}\n\nReproducible cURL Command:\n\`\`\`bash\n${curlCommand || `curl -i -s -k "${matchedUrl}"`}\n\`\`\``,
           remediation: 'Review endpoint configuration, apply vendor security patches, and restrict unauthorized access.',
           status: 'open',
+          verificationStatus: 'candidate',
+          sourceTool: 'nuclei',
         };
         findings.push(finding);
 

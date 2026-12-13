@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react';
 import {
   UploadCloud,
-  FileCheck,
   X,
   Target,
   FileText,
@@ -9,8 +8,11 @@ import {
   AlertTriangle,
   CheckCircle,
   Radar,
+  Loader2,
 } from 'lucide-react';
-import { parseSecurityArtifact, type ParsedArtifactResult } from '../../lib/security/artifactParsers';
+import type { ParsedArtifactResult } from '../../lib/security/artifactParsers';
+import { getActiveProjectId } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
 import { ingestionService } from '../../services/IngestionService';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import styles from './ArtifactIngestModal.module.css';
@@ -31,6 +33,13 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
 
   if (!isOpen) return null;
 
+  const handleResetAndClose = () => {
+    setParsedResult(null);
+    setFileName('');
+    setProgressMessage('');
+    onClose();
+  };
+
   const handleFileProcess = (file: File) => {
     setFileName(file.name);
     setIsProcessing(true);
@@ -40,16 +49,24 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
       const text = e.target?.result as string;
       if (text) {
         try {
-          const result = await ingestionService.ingestFile(text, file.name, {
+          // Parse only during preview so cancelling never pollutes the 'default' or active engagement.
+          const result = await ingestionService.parseFile(text, file.name, {
             onProgress: (p) => setProgressMessage(p.message),
           });
           setParsedResult(result);
         } catch (err) {
           console.error('Ingestion failed:', err);
+          setProgressMessage('Failed to parse artifact file.');
         } finally {
           setIsProcessing(false);
         }
+      } else {
+        setIsProcessing(false);
       }
+    };
+    reader.onerror = () => {
+      setIsProcessing(false);
+      setProgressMessage('Failed to read file.');
     };
     reader.readAsText(file);
   };
@@ -64,23 +81,35 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
 
   const handleConfirmImport = () => {
     if (!parsedResult) return;
+    const projectId = getActiveProjectId();
 
-    // 1. Import Scope Items
     if (parsedResult.scopeItems.length > 0) {
-      workbenchBridge.addScopeItems(parsedResult.scopeItems);
+      workbenchBridge.addScopeItems(parsedResult.scopeItems, projectId);
     }
 
-    // 2. Import Findings
     if (parsedResult.findings.length > 0) {
-      parsedResult.findings.forEach((f) => workbenchBridge.addFinding(f));
+      parsedResult.findings.forEach((f) =>
+        workbenchBridge.addFinding(
+          {
+            ...f,
+            verificationStatus: f.verificationStatus || 'candidate',
+            sourceTool: f.sourceTool || parsedResult.sourceType,
+          },
+          projectId
+        )
+      );
     }
 
-    // 3. Import Recon Assets
     if (parsedResult.reconAssets && parsedResult.reconAssets.length > 0) {
-      workbenchBridge.addReconAssets(parsedResult.reconAssets);
+      workbenchBridge.addReconAssets(parsedResult.reconAssets, projectId);
     }
 
-    // 4. Load first request into HTTP Studio if present
+    if (parsedResult.httpExchanges && parsedResult.httpExchanges.length > 0) {
+      void storageManager
+        .saveHttpExchanges(parsedResult.httpExchanges.map((ex) => ({ ...ex, projectId })))
+        .catch((err) => console.error('Failed to mirror HAR exchanges:', err));
+    }
+
     if (parsedResult.rawRequests.length > 0) {
       workbenchBridge.loadHttp(parsedResult.rawRequests[0]);
     }
@@ -89,24 +118,41 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
       onSuccess(parsedResult.summary);
     }
 
-    onClose();
+    handleResetAndClose();
   };
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
+    <div className={styles.overlay} onClick={handleResetAndClose}>
       <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
         <div className={styles.header}>
           <div className={styles.title}>
             <UploadCloud size={20} color="#38bdf8" />
             <span>Ingest Security Scan Artifact</span>
           </div>
-          <button className={styles.closeBtn} onClick={onClose}>
+          <button className={styles.closeBtn} onClick={handleResetAndClose}>
             <X size={18} />
           </button>
         </div>
 
         <div className={styles.body}>
-          {!parsedResult ? (
+          {isProcessing ? (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '2.5rem 1rem',
+                gap: '0.75rem',
+                color: '#cbd5e1',
+              }}
+            >
+              <Loader2 size={28} className="animate-spin" color="#38bdf8" />
+              <div style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+                {progressMessage || `Analyzing ${fileName}...`}
+              </div>
+            </div>
+          ) : !parsedResult ? (
             <div
               className={`${styles.dropzone} ${isDragging ? styles.active : ''}`}
               onDragOver={(e) => {
@@ -145,9 +191,7 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
                 <span className={styles.badge}>{parsedResult.sourceType}</span>
               </div>
 
-              <div className={styles.summaryText}>
-                {parsedResult.summary}
-              </div>
+              <div className={styles.summaryText}>{parsedResult.summary}</div>
 
               <div className={styles.statsRow}>
                 {parsedResult.reconAssets && parsedResult.reconAssets.length > 0 && (
@@ -186,7 +230,7 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
         </div>
 
         <div className={styles.footer}>
-          <button className={styles.btn} onClick={onClose}>
+          <button className={styles.btn} onClick={handleResetAndClose}>
             Cancel
           </button>
           {parsedResult && parsedResult.sourceType !== 'unknown' && (
@@ -199,4 +243,3 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
     </div>
   );
 }
-

@@ -41,7 +41,7 @@ export default function WorkbenchHeader({
   onCreateProject,
   onDeleteProject,
   canDeleteProject,
-  activeTab,
+  activeTab: _activeTab,
   onTabChange,
   scopeCount,
   copilotOpen,
@@ -211,7 +211,7 @@ export default function WorkbenchHeader({
                 if (e.key === 'Enter') void submitNewProject();
                 if (e.key === 'Escape') setCreatingProject(false);
               }}
-              placeholder="e.g. ACME Corp — Q4 Web App Test"
+              placeholder="e.g. ACME Corp - Q4 Web App Test"
               aria-label="Engagement name"
             />
             <div className={styles.modalActions}>

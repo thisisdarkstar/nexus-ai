@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Paperclip, X as LucideX, Database, FileText } from 'lucide-react';
+import { Paperclip, X as LucideX } from 'lucide-react';
 import { vaultStore } from '../../lib/rag/vaultStore';
 import styles from './AttachModal.module.css';
 

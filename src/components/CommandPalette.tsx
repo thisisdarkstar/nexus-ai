@@ -50,11 +50,19 @@ export default function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  if (isOpen && !prevOpen) {
+    setPrevOpen(true);
+    setQuery('');
+    setSelectedIndex(0);
+  } else if (!isOpen && prevOpen) {
+    setPrevOpen(false);
+  }
+
   useEffect(() => {
     if (isOpen) {
-      setQuery('');
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      const timer = setTimeout(() => inputRef.current?.focus(), 50);
+      return () => clearTimeout(timer);
     }
   }, [isOpen]);
 
@@ -84,7 +92,8 @@ export default function CommandPalette({
         onClose();
         const savedSettings = localStorage.getItem('nexus_settings');
         const projId = savedSettings ? JSON.parse(savedSettings).currentProjectId || 'default' : 'default';
-        await exportEngagementBundle(projId);
+        const redactSecrets = localStorage.getItem('nexus_bundle_redact_secrets') !== 'false';
+        await exportEngagementBundle(projId, { redactSecrets });
       },
     },
     {
@@ -152,7 +161,7 @@ export default function CommandPalette({
       icon: Swords,
       action: () => {
         onClose();
-        eventBus.publish('open-quick-hud', { query: 'Compare models in Arena' });
+        eventBus.publish('open-arena', undefined);
       },
       keywords: ['arena', 'compare', 'dual', 'lmsys', 'benchmark', 'models'],
     },

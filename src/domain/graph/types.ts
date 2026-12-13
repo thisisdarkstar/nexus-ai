@@ -28,7 +28,7 @@ export interface GraphNode {
   confidence: 'confirmed' | 'high_confidence' | 'tentative' | 'unverified';
   firstSeenAt: number;
   lastSeenAt: number;
-  attributes: Record<string, any>;
+  attributes: Record<string, unknown>;
   evidenceIds: string[];
 }
 
@@ -38,7 +38,7 @@ export interface GraphEdge {
   sourceId: string;
   targetId: string;
   relationship: AssetEdgeType;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 }
 
 export interface GraphSerialization {

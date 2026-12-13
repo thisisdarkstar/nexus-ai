@@ -1,7 +1,6 @@
 import { storageManager } from '../core/storage/StorageManager';
 import { eventBus } from '../core/bus/EventBus';
-import { parseSecurityArtifact, type ParsedArtifactResult } from '../lib/security/artifactParsers';
-import type { ReconAsset, ScopeItem, VulnerabilityFinding } from '../types';
+import { parseSecurityArtifactAsync, type ParsedArtifactResult } from '../lib/security/artifactParsers';
 
 export interface IngestionOptions {
   projectId?: string;
@@ -62,9 +61,33 @@ export class IngestionService {
   }
 
   /**
-   * Ingests a raw file content off the main thread.
-   * Automatically persists parsed assets, findings, and scope into IndexedDB
-   * and notifies the application via the typed EventBus.
+   * Pure off-main-thread parse for preview modals without mutating IndexedDB state.
+   */
+  public async parseFile(
+    content: string,
+    fileName: string,
+    options: Pick<IngestionOptions, 'onProgress'> = {}
+  ): Promise<ParsedArtifactResult> {
+    const reqId = `ingest-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    options.onProgress?.({ percent: 15, message: `Parsing ${fileName}...` });
+
+    let result: ParsedArtifactResult;
+    if (this.worker) {
+      result = await new Promise<ParsedArtifactResult>((resolve, reject) => {
+        this.pendingRequests.set(reqId, { resolve, reject });
+        this.worker!.postMessage({ id: reqId, content, fileName });
+      });
+    } else {
+      result = await parseSecurityArtifactAsync(content, fileName);
+    }
+
+    options.onProgress?.({ percent: 60, message: `Parsed ${fileName} (${result.sourceType})` });
+    return result;
+  }
+
+  /**
+   * Ingests a raw file off the main thread and persists entities directly
+   * into IndexedDB scoped to `options.projectId`.
    */
   public async ingestFile(
     content: string,
@@ -72,25 +95,10 @@ export class IngestionService {
     options: IngestionOptions = {}
   ): Promise<ParsedArtifactResult> {
     const projectId = options.projectId || 'default';
-    const reqId = `ingest-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const result = await this.parseFile(content, fileName, options);
 
-    options.onProgress?.({ percent: 15, message: `Parsing ${fileName}...` });
+    options.onProgress?.({ percent: 75, message: 'Saving parsed entities to IndexedDB...' });
 
-    let result: ParsedArtifactResult;
-
-    // Use Worker if available, else synchronous fallback
-    if (this.worker) {
-      result = await new Promise<ParsedArtifactResult>((resolve, reject) => {
-        this.pendingRequests.set(reqId, { resolve, reject });
-        this.worker!.postMessage({ id: reqId, content, fileName });
-      });
-    } else {
-      result = parseSecurityArtifact(content, fileName);
-    }
-
-    options.onProgress?.({ percent: 65, message: 'Saving parsed entities to IndexedDB...' });
-
-    // 1. Persist Recon Assets to IndexedDB
     if (result.reconAssets && result.reconAssets.length > 0) {
       const storageAssets = result.reconAssets.map((a) => ({
         ...a,
@@ -101,16 +109,14 @@ export class IngestionService {
       eventBus.publish('recon:assets-added', { assets: result.reconAssets, projectId });
     }
 
-    // 2. Persist Scope Items to IndexedDB
     if (result.scopeItems && result.scopeItems.length > 0) {
       await storageManager.saveScope(result.scopeItems, projectId);
       eventBus.publish('scope:added', { items: result.scopeItems, projectId });
     }
 
-    // 3. Persist Findings to IndexedDB
     if (result.findings && result.findings.length > 0) {
-      for (const f of result.findings) {
-        await storageManager.saveFinding({
+      await storageManager.saveFindings(
+        result.findings.map((f) => ({
           id: f.id,
           projectId,
           title: f.title,
@@ -120,12 +126,25 @@ export class IngestionService {
           targetEndpoint: f.targetEndpoint,
           description: f.description,
           remediation: f.remediation,
-          status: 'open',
+          pocSteps: f.pocSteps,
+          references: f.references,
+          evidenceHashes: f.evidenceHashes,
+          verificationStatus: f.verificationStatus || 'candidate',
+          sourceTool: result.sourceType,
+          status: f.status || 'open',
           createdAt: Date.now(),
           updatedAt: Date.now(),
-        });
+        }))
+      );
+      for (const f of result.findings) {
         eventBus.publish('finding:added', { finding: f, projectId });
       }
+    }
+
+    if (result.httpExchanges && result.httpExchanges.length > 0) {
+      await storageManager.saveHttpExchanges(
+        result.httpExchanges.map((ex) => ({ ...ex, projectId }))
+      );
     }
 
     options.onProgress?.({ percent: 100, message: 'Ingestion complete' });
@@ -134,4 +153,3 @@ export class IngestionService {
 }
 
 export const ingestionService = IngestionService.getInstance();
-

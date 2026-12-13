@@ -7,10 +7,6 @@ import {
   Copy,
   Check,
   Maximize2,
-  ShieldAlert,
-  Binary,
-  Code,
-  FileCheck,
 } from 'lucide-react';
 import { providerManager } from '../../lib/providers/ProviderManager';
 import { renderMarkdown } from '../../lib/markdown';
@@ -47,14 +43,17 @@ export default function QuickAiHud({
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      if (initialQuery) setQuery(initialQuery);
-      setResponse('');
-      setTimeout(() => inputRef.current?.focus(), 50);
-    } else {
-      if (abortRef.current) abortRef.current.abort();
-      setIsStreaming(false);
-    }
+    const timer = setTimeout(() => {
+      if (isOpen) {
+        if (initialQuery) setQuery(initialQuery);
+        setResponse('');
+        setTimeout(() => inputRef.current?.focus(), 50);
+      } else {
+        if (abortRef.current) abortRef.current.abort();
+        setIsStreaming(false);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen, initialQuery]);
 
   useEffect(() => {
@@ -103,9 +102,10 @@ export default function QuickAiHud({
         accumulated += delta;
         setResponse(accumulated);
       }
-    } catch (err: any) {
-      if (err.name !== 'AbortError') {
-        setResponse(`Error: ${err.message || 'Failed to stream response'}`);
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        const msg = err instanceof Error ? err.message : 'Failed to stream response';
+        setResponse(`Error: ${msg}`);
       }
     } finally {
       setIsStreaming(false);

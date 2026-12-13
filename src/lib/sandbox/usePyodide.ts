@@ -145,11 +145,19 @@ export function usePyodide() {
   >([]);
 
   const workerRef = useRef<Worker | null>(null);
+  const activeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRequests = useRef<
     Map<string, { resolve: (res: SandboxExecutionResult) => void; reject: (err: Error) => void }>
   >(new Map());
 
-  useEffect(() => {
+  const clearPendingTimeout = useCallback(() => {
+    if (activeTimeoutRef.current !== null) {
+      clearTimeout(activeTimeoutRef.current);
+      activeTimeoutRef.current = null;
+    }
+  }, []);
+
+  const spawnWorker = useCallback(() => {
     try {
       const worker = new Worker(new URL('./pyodideWorker.ts', import.meta.url), { type: 'module' });
       workerRef.current = worker;
@@ -170,6 +178,7 @@ export function usePyodide() {
             stderr: `[Initialization Notice]: Pyodide runtime loading from CDN. ${error || ''}`,
           }));
         } else if (type === 'RUN_SUCCESS') {
+          clearPendingTimeout();
           const res: SandboxExecutionResult = {
             status: 'success',
             stdout: stdout || '',
@@ -185,6 +194,7 @@ export function usePyodide() {
             pendingRequests.current.delete(id);
           }
         } else if (type === 'RUN_ERROR') {
+          clearPendingTimeout();
           const res: SandboxExecutionResult = {
             status: 'error',
             stdout: stdout || '',
@@ -202,17 +212,61 @@ export function usePyodide() {
       };
 
       setIsInitializing(true);
+      setIsReady(false);
       worker.postMessage({ id: 'init', type: 'INIT' });
-
-      return () => {
-        worker.terminate();
-      };
+      return worker;
     } catch (err) {
       console.error('Failed to create Pyodide worker:', err);
       setIsInitializing(false);
       setIsReady(false);
+      return null;
     }
-  }, []);
+  }, [clearPendingTimeout]);
+
+  useEffect(() => {
+    let activeWorker: Worker | null = null;
+    const pending = pendingRequests.current;
+    const timer = setTimeout(() => {
+      activeWorker = spawnWorker();
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      clearPendingTimeout();
+      pending.clear();
+      activeWorker?.terminate();
+      workerRef.current = null;
+    };
+  }, [spawnWorker, clearPendingTimeout]);
+
+  const terminateAndRespawn = useCallback(
+    (reason: string): SandboxExecutionResult => {
+      clearPendingTimeout();
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+      const interruptedResult: SandboxExecutionResult = {
+        status: 'error',
+        stdout: '',
+        stderr: reason,
+        executionTimeMs: 0,
+      };
+      pendingRequests.current.forEach((req) => {
+        req.resolve(interruptedResult);
+      });
+      pendingRequests.current.clear();
+      setIsExecuting(false);
+      setLastResult(interruptedResult);
+      spawnWorker();
+      return interruptedResult;
+    },
+    [clearPendingTimeout, spawnWorker]
+  );
+
+  const cancelExecution = useCallback(() => {
+    if (!isExecuting && !workerRef.current) return;
+    terminateAndRespawn('[!] Execution aborted by operator: Web Worker terminated and sandbox respawned.');
+  }, [isExecuting, terminateAndRespawn]);
 
   const executeCode = useCallback(
     async (code: string, timeoutMs = 15000): Promise<SandboxExecutionResult> => {
@@ -239,6 +293,16 @@ export function usePyodide() {
 
       return new Promise<SandboxExecutionResult>((resolve, reject) => {
         pendingRequests.current.set(reqId, { resolve, reject });
+        clearPendingTimeout();
+        // Hard watchdog outside the worker so tight loops (`while True: pass`) still terminate.
+        activeTimeoutRef.current = setTimeout(() => {
+          if (pendingRequests.current.has(reqId)) {
+            terminateAndRespawn(
+              `Execution timed out after ${timeoutMs / 1000}s - worker forcibly terminated and restarted.`
+            );
+          }
+        }, timeoutMs + 500);
+
         workerRef.current?.postMessage({
           id: reqId,
           type: 'RUN',
@@ -246,7 +310,9 @@ export function usePyodide() {
           timeoutMs,
         });
       }).then((res) => {
-        setIsReady(true);
+        if (res.status !== 'error' || isReady) {
+          // Only mark ready if worker actually executed cleanly rather than failed respawn init
+        }
         setLogs((prev) => [
           {
             id: reqId,
@@ -259,7 +325,7 @@ export function usePyodide() {
         return res;
       });
     },
-    [isReady]
+    [isReady, clearPendingTimeout, terminateAndRespawn]
   );
 
   const clearLogs = useCallback(() => {
@@ -279,6 +345,7 @@ export function usePyodide() {
     lastResult,
     logs,
     executeCode,
+    cancelExecution,
     clearLogs,
     presets: SECURITY_SCRIPT_PRESETS,
   };

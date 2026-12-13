@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Workflow,
   Play,
+  Pause,
+  Square,
   RotateCcw,
   CheckCircle,
   AlertCircle,
@@ -11,18 +13,23 @@ import {
   Terminal,
   ChevronDown,
   ChevronUp,
+  Bot,
+  Compass,
 } from 'lucide-react';
 import {
   PipelineRunner,
   PRESET_PIPELINES,
   type PipelineDefinition,
-  type PipelineStep,
-  type PipelineExecutionContext,
 } from '../../domain/workflow/PipelineRunner';
+import { AssetGraph } from '../../domain/graph/AssetGraph';
+import { plannerAgent } from '../../core/agents/PlannerAgent';
+import { agentScheduler } from '../../core/agents/AgentScheduler';
+import type { MissionRunState, NoiseProfile } from '../../core/agents/types';
 import { getActiveProjectId } from '../../core/storage/projectStorage';
 import { storageManager } from '../../core/storage/StorageManager';
 import CustomSelect from '../common/CustomSelect';
-import type { ReconAsset, ScopeItem } from '../../types';
+import ExplorationGraphViewer from './ExplorationGraphViewer';
+import type { ReconAsset, ScopeItem, VulnerabilityFinding } from '../../types';
 import styles from './WorkflowStudio.module.css';
 
 interface WorkflowStudioProps {
@@ -32,12 +39,19 @@ interface WorkflowStudioProps {
 export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_PIPELINES[0].id);
   const [currentDefinition, setCurrentDefinition] = useState<PipelineDefinition>(PRESET_PIPELINES[0]);
-  const [runner, setRunner] = useState<PipelineRunner | null>(null);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isWaitingApproval, setIsWaitingApproval] = useState<boolean>(false);
   const [allLogs, setAllLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState<boolean>(true);
+  const [studioMode, setStudioMode] = useState<'pipeline' | 'autonomous'>('pipeline');
+  const [objectiveInput, setObjectiveInput] = useState<string>(
+    'Correlate in-scope attack surface, probe safe HTTP endpoints, and verify unconfirmed findings.'
+  );
+  const [noiseProfile, setNoiseProfile] = useState<NoiseProfile>('balanced');
+  const [turboMode, setTurboMode] = useState<boolean>(false);
+  const [steeringInput, setSteeringInput] = useState<string>('');
+  const [activeMission, setActiveMission] = useState<MissionRunState | null>(null);
 
   const [contextMetrics, setContextMetrics] = useState<{
     inScopeCount: number;
@@ -54,6 +68,102 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
 
   const runnerRef = useRef<PipelineRunner | null>(null);
 
+  useEffect(() => {
+    const pid = getActiveProjectId();
+    storageManager
+      .getMissions(pid)
+      .then((list) => {
+        if (list[0]) setActiveMission(list[0]);
+      })
+      .catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    if (!activeMission?.id) return;
+    return agentScheduler.subscribe(activeMission.id, (updated) => {
+      setActiveMission(updated);
+    });
+  }, [activeMission?.id]);
+
+  const handleLaunchAutonomousMission = async () => {
+    const pid = getActiveProjectId();
+    const [storedAssets, storedScope, storedFindings] = await Promise.all([
+      storageManager.getAssets(pid).catch(() => []),
+      storageManager.getScope(pid).catch(() => []),
+      storageManager.getFindings(pid).catch(() => []),
+    ]);
+    const graph = new AssetGraph(pid);
+    graph.buildFromFlatAssets(
+      storedAssets as unknown as ReconAsset[],
+      pid,
+      storedScope
+    );
+    const mission = plannerAgent.createInitialMission({
+      projectId: pid,
+      objective: objectiveInput.trim() || 'Evaluate engagement scope and findings',
+      scopeRules: storedScope,
+      assetGraph: graph,
+      findings: storedFindings as unknown as VulnerabilityFinding[],
+      noiseProfile,
+      turboMode,
+    });
+    setActiveMission(mission);
+    await storageManager.saveMission(mission).catch(() => { });
+    void agentScheduler.runMission(mission, {
+      scopeRules: storedScope,
+      assetGraph: graph,
+      findings: storedFindings as unknown as VulnerabilityFinding[],
+    });
+  };
+
+  const handleResumeMission = async () => {
+    if (!activeMission) return;
+    const pid = activeMission.projectId;
+    const [storedScope, storedFindings] = await Promise.all([
+      storageManager.getScope(pid).catch(() => []),
+      storageManager.getFindings(pid).catch(() => []),
+    ]);
+    const resumed: MissionRunState = { ...activeMission, status: 'running' };
+    setActiveMission(resumed);
+    void agentScheduler.runMission(resumed, {
+      scopeRules: storedScope,
+      findings: storedFindings as unknown as VulnerabilityFinding[],
+    });
+  };
+
+  const handleInjectSteering = async () => {
+    if (!activeMission || !steeringInput.trim()) return;
+    const pid = activeMission.projectId;
+    const [storedAssets, storedScope, storedFindings] = await Promise.all([
+      storageManager.getAssets(pid).catch(() => []),
+      storageManager.getScope(pid).catch(() => []),
+      storageManager.getFindings(pid).catch(() => []),
+    ]);
+    const graph = new AssetGraph(pid);
+    graph.buildFromFlatAssets(storedAssets as unknown as ReconAsset[], pid, storedScope);
+    const updated = plannerAgent.planNextIntents(
+      {
+        ...activeMission,
+        steeringCues: [...activeMission.steeringCues, steeringInput.trim()],
+      },
+      {
+        assetGraph: graph,
+        scopeRules: storedScope,
+        findings: storedFindings as unknown as VulnerabilityFinding[],
+      }
+    );
+    setSteeringInput('');
+    setActiveMission(updated);
+    await storageManager.saveMission(updated).catch(() => { });
+  };
+
+  const handleDreamerConsolidate = async () => {
+    if (!activeMission) return;
+    const next = agentScheduler.runDreamerPass(activeMission);
+    setActiveMission(next);
+    await storageManager.saveMission(next).catch(() => { });
+  };
+
   const presetOptions = useMemo(() => {
     return PRESET_PIPELINES.map((p) => ({
       value: p.id,
@@ -61,10 +171,16 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
     }));
   }, []);
 
+  const [prevPresetId, setPrevPresetId] = useState(selectedPresetId);
+  if (selectedPresetId !== prevPresetId) {
+    setPrevPresetId(selectedPresetId);
+    const nextPreset = PRESET_PIPELINES.find((p) => p.id === selectedPresetId) || PRESET_PIPELINES[0];
+    setCurrentDefinition(nextPreset);
+  }
+
   // Initialize runner when preset changes
   useEffect(() => {
     const preset = PRESET_PIPELINES.find((p) => p.id === selectedPresetId) || PRESET_PIPELINES[0];
-    setCurrentDefinition(preset);
 
     const initRunner = async () => {
       let assets: ReconAsset[] = [];
@@ -156,7 +272,6 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
       );
 
       runnerRef.current = newRunner;
-      setRunner(newRunner);
       setAllLogs([]);
       setIsWaitingApproval(false);
       setIsRunning(false);
@@ -184,8 +299,9 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
       if (!runnerRef.current.isWaitingForApproval()) {
         setAllLogs((prev) => [...prev, `[PIPELINE] Execution completed successfully.`]);
       }
-    } catch (err: any) {
-      setAllLogs((prev) => [...prev, `[PIPELINE ERROR] Execution aborted: ${err.message}`]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAllLogs((prev) => [...prev, `[PIPELINE ERROR] Execution aborted: ${msg}`]);
     } finally {
       setIsRunning(false);
     }
@@ -210,8 +326,9 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
       if (!runnerRef.current.isWaitingForApproval()) {
         setAllLogs((prev) => [...prev, '[PIPELINE] All stages finished. Findings drafted.']);
       }
-    } catch (err: any) {
-      setAllLogs((prev) => [...prev, `[PIPELINE ERROR] Execution aborted: ${err.message}`]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAllLogs((prev) => [...prev, `[PIPELINE ERROR] Execution aborted: ${msg}`]);
     } finally {
       setIsRunning(false);
     }
@@ -245,22 +362,40 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
         <div className={styles.actions}>
           <button
             type="button"
-            className={styles.btn}
-            onClick={handleReset}
-            disabled={isRunning}
-            title="Reset all pipeline steps"
+            className={`${styles.btn} ${studioMode === 'pipeline' ? styles.btnPrimary : ''}`}
+            onClick={() => setStudioMode('pipeline')}
           >
-            <RotateCcw size={14} /> Reset
+            Standard Pipelines
           </button>
-
           <button
             type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            onClick={handleRunPipeline}
-            disabled={isRunning || isWaitingApproval}
+            className={`${styles.btn} ${studioMode === 'autonomous' ? styles.btnPrimary : ''}`}
+            onClick={() => setStudioMode('autonomous')}
           >
-            <Play size={14} /> {isRunning ? 'Running Stages...' : 'Execute Pipeline'}
+            <Bot size={14} /> Autonomous Mission Control
           </button>
+          {studioMode === 'pipeline' && (
+            <>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={handleReset}
+                disabled={isRunning}
+                title="Reset all pipeline steps"
+              >
+                <RotateCcw size={14} /> Reset
+              </button>
+
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                onClick={handleRunPipeline}
+                disabled={isRunning || isWaitingApproval}
+              >
+                <Play size={14} /> {isRunning ? 'Running Stages...' : 'Execute Pipeline'}
+              </button>
+            </>
+          )}
 
           {onSendToAI && (
             <button
@@ -281,135 +416,341 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
         </div>
       </div>
 
-      {/* Preset Selector */}
-      <div className={styles.presetBar}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#94a3b8' }}>Workflow Template:</span>
-          <CustomSelect
-            value={selectedPresetId}
-            onChange={(val) => setSelectedPresetId(val)}
-            options={presetOptions}
-            disabled={isRunning}
-            style={{ minWidth: '320px' }}
-          />
-        </div>
-
-        <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-          {currentDefinition.description}
-        </div>
-      </div>
-
-      {/* Checkpoint Alert Banner (Waiting for Approval) */}
-      {isWaitingApproval && (
-        <div className={styles.checkpointBanner}>
-          <div className={styles.checkpointContent}>
-            <ShieldCheck size={26} color="#fbbf24" />
-            <div>
-              <h4 className={styles.checkpointTitle}>Manual Verification Checkpoint Reached</h4>
-              <p className={styles.checkpointText}>
-                The pipeline has paused execution before proceeding to finding generation. Confirm that scope boundaries and correlated advisories are authorized.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnSuccess}`}
-            onClick={handleApproveCheckpoint}
+      {studioMode === 'autonomous' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          {/* Mission Goal Launcher */}
+          <div
+            style={{
+              padding: '0.85rem',
+              borderRadius: '10px',
+              background: 'rgba(15, 23, 42, 0.65)',
+              border: '1px solid rgba(56, 189, 248, 0.22)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.6rem',
+            }}
           >
-            <CheckCircle size={14} /> Approve Checkpoint & Proceed
-          </button>
-        </div>
-      )}
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="text"
+                value={objectiveInput}
+                onChange={(e) => setObjectiveInput(e.target.value)}
+                placeholder="Enter scoped assessment objective (e.g., Audit OpenAPI & verify HTTP endpoints)..."
+                style={{
+                  flex: '1 1 320px',
+                  background: '#020617',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '6px',
+                  color: '#f8fafc',
+                  padding: '0.45rem 0.65rem',
+                  fontSize: '0.82rem',
+                }}
+              />
+              <select
+                value={noiseProfile}
+                onChange={(e) => setNoiseProfile(e.target.value as NoiseProfile)}
+                aria-label="Noise profile"
+                style={{
+                  background: '#0f172a',
+                  color: '#cbd5e1',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '6px',
+                  padding: '0.45rem 0.6rem',
+                  fontSize: '0.78rem',
+                }}
+              >
+                <option value="quiet">Noise: Quiet (1.2s)</option>
+                <option value="balanced">Noise: Balanced (350ms)</option>
+                <option value="aggressive">Noise: Aggressive (50ms)</option>
+              </select>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: '#cbd5e1' }}>
+                <input
+                  type="checkbox"
+                  checked={turboMode}
+                  onChange={(e) => setTurboMode(e.target.checked)}
+                />
+                Guarded Turbo (Read-Only)
+              </label>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                onClick={() => void handleLaunchAutonomousMission()}
+              >
+                <Play size={13} /> Launch Autonomous Mission
+              </button>
+            </div>
 
-      {/* Step Flow List */}
-      <div className={styles.stepsFlow}>
-        {currentDefinition.steps.map((step, idx) => {
-          const isCompleted = step.status === 'completed';
-          const isRunningStep = step.status === 'running';
-          const isWaitingStep = step.status === 'waiting_approval';
-          const isFailedStep = step.status === 'failed';
-
-          let cardClass = styles.stepCard;
-          if (isRunningStep) cardClass += ` ${styles.stepCardRunning}`;
-          if (isWaitingStep) cardClass += ` ${styles.stepCardWaiting}`;
-          if (isCompleted) cardClass += ` ${styles.stepCardCompleted}`;
-          if (isFailedStep) cardClass += ` ${styles.stepCardFailed}`;
-
-          return (
-            <div key={step.id} className={cardClass}>
-              <div className={styles.stepLeft}>
-                <div className={`${styles.stepNumber} ${isCompleted ? styles.stepNumberCompleted : ''}`}>
-                  {isCompleted ? '✓' : idx + 1}
-                </div>
-                <div className={styles.stepInfo}>
-                  <span className={styles.stepTitle}>{step.name}</span>
-                  <span className={styles.stepDesc}>{step.description}</span>
-                  {step.outputSummary && (
-                    <span className={styles.stepSummary}>→ {step.outputSummary}</span>
-                  )}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                {step.executionTimeMs !== undefined && (
-                  <span style={{ fontSize: '0.72rem', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-                    <Clock size={11} /> {step.executionTimeMs}ms
-                  </span>
-                )}
-
-                <span
-                  className={`${styles.statusBadge} ${
-                    isCompleted
-                      ? styles.statusCompleted
-                      : isRunningStep
-                        ? styles.statusRunning
-                        : isWaitingStep
-                          ? styles.statusWaiting
-                          : isFailedStep
-                            ? styles.statusFailed
-                            : styles.statusIdle
-                  }`}
-                >
-                  {isCompleted && <CheckCircle size={11} />}
-                  {isFailedStep && <AlertCircle size={11} />}
-                  {step.status}
+            {activeMission && (
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.76rem', color: '#94a3b8' }}>
+                <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+                  Status: {activeMission.status.toUpperCase()}
                 </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+                <span>•</span>
+                <span>
+                  Turns: {activeMission.budget.turnsUsed}/{activeMission.budget.maxTurns}
+                </span>
+                <span>•</span>
+                <span>Tokens: {activeMission.budget.tokensUsed}/{activeMission.budget.maxTokens}</span>
+                <span>•</span>
+                <span>
+                  Intents: {activeMission.intents.filter((i) => i.status === 'completed').length}/
+                  {activeMission.intents.length} completed
+                </span>
 
-      {/* Real-time Execution Logs Drawer */}
-      <div className={styles.logConsole}>
-        <div className={styles.logHeader}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Terminal size={14} /> Pipeline Execution Console
-          </span>
-          <button
-            type="button"
-            style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
-            onClick={() => setShowLogs(!showLogs)}
-          >
-            {showLogs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </button>
-        </div>
-
-        {showLogs && (
-          <div className={styles.logLines}>
-            {allLogs.length === 0 ? (
-              <span style={{ color: '#64748b' }}>Pipeline engine ready. Click "Execute Pipeline" to start.</span>
-            ) : (
-              allLogs.map((log, i) => (
-                <div key={i} className={styles.logLine}>
-                  {log}
+                <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.35rem' }}>
+                  {activeMission.status === 'running' && (
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => void agentScheduler.pauseMission(activeMission.id, activeMission.projectId)}
+                    >
+                      <Pause size={12} /> Pause
+                    </button>
+                  )}
+                  {(activeMission.status === 'paused' || activeMission.status === 'awaiting_approval') && (
+                    <button type="button" className={styles.btn} onClick={() => void handleResumeMission()}>
+                      <Play size={12} /> Resume
+                    </button>
+                  )}
+                  {activeMission.status !== 'completed' && activeMission.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      style={{ color: '#f87171' }}
+                      onClick={() => void agentScheduler.cancelMission(activeMission.id, activeMission.projectId)}
+                    >
+                      <Square size={12} /> Cancel
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    onClick={() => void handleDreamerConsolidate()}
+                    title="Consolidate redacted traces into unverified hypotheses (bounded quota)"
+                  >
+                    <Sparkles size={12} color="#f59e0b" /> Dreamer ({activeMission.dreamerConsolidationCount}/3)
+                  </button>
                 </div>
-              ))
+              </div>
             )}
           </div>
-        )}
-      </div>
+
+          {/* Pending Human Approval Requests */}
+          {activeMission && activeMission.approvals.some((a) => a.status === 'pending') && (
+            <div className={styles.checkpointBanner}>
+              <div className={styles.checkpointContent}>
+                <ShieldCheck size={22} color="#fbbf24" />
+                <div>
+                  <h4 className={styles.checkpointTitle}>Gove-nance Approval Required</h4>
+                  {activeMission.approvals
+                    .filter((a) => a.status === 'pending')
+                    .map((apr) => (
+                      <div key={apr.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.35rem' }}>
+                        <span style={{ fontSize: '0.78rem', color: '#f8fafc' }}>
+                          [{apr.toolId}] {apr.actionSummary} — {apr.reason}
+                        </span>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnSuccess}`}
+                          onClick={async () => {
+                            await agentScheduler.resolveApproval(activeMission.id, activeMission.projectId, apr.id, 'approved');
+                            await handleResumeMission();
+                          }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          style={{ color: '#f87171' }}
+                          onClick={() =>
+                            void agentScheduler.resolveApproval(activeMission.id, activeMission.projectId, apr.id, 'rejected')
+                          }
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Operator Steering + Active Mission Telemetry */}
+          {activeMission && (
+            <>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input
+                  type="text"
+                  value={steeringInput}
+                  onChange={(e) => setSteeringInput(e.target.value)}
+                  placeholder="Inject live steering directive (e.g., Prioritise openapi contract audit)..."
+                  style={{
+                    flex: 1,
+                    background: '#0f172a',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: '6px',
+                    color: '#e2e8f0',
+                    padding: '0.38rem 0.6rem',
+                    fontSize: '0.78rem',
+                  }}
+                />
+                <button type="button" className={styles.btn} onClick={() => void handleInjectSteering()}>
+                  <Compass size={13} /> Steer Planner
+                </button>
+              </div>
+
+              <ExplorationGraphViewer mission={activeMission} />
+
+              <div className={styles.logConsole}>
+                <div className={styles.logHeader}>
+                  <span>
+                    <Terminal size={14} /> Mission Governance & Worker Audit Log ({activeMission.logs.length})
+                  </span>
+                </div>
+                <div className={styles.logLines}>
+                  {activeMission.logs.slice(-15).map((entry) => (
+                    <div key={entry.id} className={styles.logLine}>
+                      [{entry.actor}] [{entry.level.toUpperCase()}] {entry.message}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Preset Selector */}
+          <div className={styles.presetBar}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#94a3b8' }}>Workflow Template:</span>
+              <CustomSelect
+                value={selectedPresetId}
+                onChange={(val) => setSelectedPresetId(val)}
+                options={presetOptions}
+                disabled={isRunning}
+                style={{ minWidth: '320px' }}
+              />
+            </div>
+
+            <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+              {currentDefinition.description}
+            </div>
+          </div>
+
+          {/* Checkpoint Alert Banner (Waiting for Approval) */}
+          {isWaitingApproval && (
+            <div className={styles.checkpointBanner}>
+              <div className={styles.checkpointContent}>
+                <ShieldCheck size={26} color="#fbbf24" />
+                <div>
+                  <h4 className={styles.checkpointTitle}>Manual Verification Checkpoint Reached</h4>
+                  <p className={styles.checkpointText}>
+                    The pipeline has paused execution before proceeding to finding generation. Confirm that scope boundaries and correlated advisories are authorized.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSuccess}`}
+                onClick={handleApproveCheckpoint}
+              >
+                <CheckCircle size={14} /> Approve Checkpoint & Proceed
+              </button>
+            </div>
+          )}
+
+          {/* Step Flow List */}
+          <div className={styles.stepsFlow}>
+            {currentDefinition.steps.map((step, idx) => {
+              const isCompleted = step.status === 'completed';
+              const isRunningStep = step.status === 'running';
+              const isWaitingStep = step.status === 'waiting_approval';
+              const isFailedStep = step.status === 'failed';
+
+              let cardClass = styles.stepCard;
+              if (isRunningStep) cardClass += ` ${styles.stepCardRunning}`;
+              if (isWaitingStep) cardClass += ` ${styles.stepCardWaiting}`;
+              if (isCompleted) cardClass += ` ${styles.stepCardCompleted}`;
+              if (isFailedStep) cardClass += ` ${styles.stepCardFailed}`;
+
+              return (
+                <div key={step.id} className={cardClass}>
+                  <div className={styles.stepLeft}>
+                    <div className={`${styles.stepNumber} ${isCompleted ? styles.stepNumberCompleted : ''}`}>
+                      {isCompleted ? '✓' : idx + 1}
+                    </div>
+                    <div className={styles.stepInfo}>
+                      <span className={styles.stepTitle}>{step.name}</span>
+                      <span className={styles.stepDesc}>{step.description}</span>
+                      {step.outputSummary && (
+                        <span className={styles.stepSummary}>→ {step.outputSummary}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                    {step.executionTimeMs !== undefined && (
+                      <span style={{ fontSize: '0.72rem', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
+                        <Clock size={11} /> {step.executionTimeMs}ms
+                      </span>
+                    )}
+
+                    <span
+                      className={`${styles.statusBadge} ${isCompleted
+                          ? styles.statusCompleted
+                          : isRunningStep
+                            ? styles.statusRunning
+                            : isWaitingStep
+                              ? styles.statusWaiting
+                              : isFailedStep
+                                ? styles.statusFailed
+                                : styles.statusIdle
+                        }`}
+                    >
+                      {isCompleted && <CheckCircle size={11} />}
+                      {isFailedStep && <AlertCircle size={11} />}
+                      {step.status}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Real-time Execution Logs Drawer */}
+          <div className={styles.logConsole}>
+            <div className={styles.logHeader}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Terminal size={14} /> Pipeline Execution Console
+              </span>
+              <button
+                type="button"
+                style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                onClick={() => setShowLogs(!showLogs)}
+              >
+                {showLogs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+            </div>
+
+            {showLogs && (
+              <div className={styles.logLines}>
+                {allLogs.length === 0 ? (
+                  <span style={{ color: '#64748b' }}>Pipeline engine ready. Click "Execute Pipeline" to start.</span>
+                ) : (
+                  allLogs.map((log, i) => (
+                    <div key={i} className={styles.logLine}>
+                      {log}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

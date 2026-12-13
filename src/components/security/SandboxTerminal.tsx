@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import {
   Play,
+  Square,
   RotateCcw,
   Copy,
   Check,
@@ -29,6 +30,7 @@ export default function SandboxTerminal({
     isExecuting,
     lastResult,
     executeCode,
+    cancelExecution,
     clearLogs,
     presets,
   } = usePyodide();
@@ -63,11 +65,11 @@ export default function SandboxTerminal({
     }
   }, [code, selectedPreset]);
 
-  useEffect(() => {
-    if (initialCode) {
-      setCode(initialCode);
-    }
-  }, [initialCode]);
+  const [prevInitialCode, setPrevInitialCode] = useState(initialCode);
+  if (initialCode && initialCode !== prevInitialCode) {
+    setPrevInitialCode(initialCode);
+    setCode(initialCode);
+  }
 
   const handleSelectPreset = (presetId: string) => {
     const selected = presets.find((p) => p.id === presetId);
@@ -124,7 +126,7 @@ export default function SandboxTerminal({
       {/* Python Code Input Area */}
       <div className={styles.editorArea}>
         <div className={styles.editorHeader}>
-          <span>🐍 Python 3.12 (Isolated In-Browser Execution)</span>
+          <span>🐍 Python 3.12 (Browser WebAssembly Worker - isolates UI thread only, inherits browser origin network)</span>
           <span style={{ fontSize: '0.7rem' }}>Ctrl+Enter to Execute</span>
         </div>
         <textarea
@@ -160,6 +162,16 @@ export default function SandboxTerminal({
               </>
             )}
           </button>
+          {isExecuting && (
+            <button
+              className={styles.btn}
+              style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.35)' }}
+              onClick={cancelExecution}
+              title="Terminate worker and interrupt infinite loops"
+            >
+              <Square size={12} /> Stop Execution
+            </button>
+          )}
           <button
             className={styles.btn}
             onClick={() => setCode('')}

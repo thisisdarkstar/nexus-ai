@@ -1,3 +1,24 @@
+export type EndpointLocality = 'local' | 'private_lan' | 'remote_cloud';
+
+export type ModelProfileRole =
+  | 'general'
+  | 'security_research'
+  | 'code_analysis'
+  | 'vuln_analysis'
+  | 'report_generation'
+  | 'fast_response';
+
+export interface ModelProfileConfig {
+  role: ModelProfileRole;
+  label: string;
+  provider?: 'chrome' | 'openai';
+  endpointId?: string;
+  modelId?: string;
+  temperature?: number;
+  maxTokens?: number;
+  allowRemoteFallback?: boolean;
+}
+
 export interface OpenAIEndpoint {
   id: string;
   name: string;
@@ -5,6 +26,7 @@ export interface OpenAIEndpoint {
   apiKey: string;
   enabled?: boolean;
   defaultModel?: string;
+  locality?: EndpointLocality;
 }
 
 export interface ExecutionPolicyConfig {
@@ -23,6 +45,8 @@ export interface Settings {
   openaiModel: string;
   endpoints?: OpenAIEndpoint[];
   activeEndpointId?: string;
+  allowRemoteFallback?: boolean;
+  profiles?: Partial<Record<ModelProfileRole, Partial<ModelProfileConfig>>>;
   temperature: number;
   maxTokens: number;
   contextWindow?: number;
@@ -60,6 +84,7 @@ export interface Message {
   createdAt?: number;
   branches?: Message[];
   branchIndex?: number;
+  headSnapshot?: Omit<Message, 'branches' | 'branchIndex' | 'headSnapshot'>;
   citations?: CitationSource[];
 }
 
@@ -87,6 +112,7 @@ export interface AvailableModel {
   id: string;
   endpointId?: string;
   endpointName?: string;
+  locality?: EndpointLocality;
 }
 
 export interface PromptTemplate {
@@ -124,6 +150,7 @@ export interface AIProvider {
       topK?: number;
       repeatPenalty?: number;
       model?: string;
+      endpointId?: string;
     }
   ): AsyncGenerator<string, void, unknown>;
 }
@@ -238,10 +265,28 @@ export interface CVSSMetrics {
   c: 'H' | 'L' | 'N';
   i: 'H' | 'L' | 'N';
   a: 'H' | 'L' | 'N';
+  // CVSS v4.0 optional base vector extensions
+  at?: 'N' | 'P';
+  ui4?: 'N' | 'P' | 'A';
+  vc?: 'H' | 'L' | 'N';
+  vi?: 'H' | 'L' | 'N';
+  va?: 'H' | 'L' | 'N';
+  sc?: 'H' | 'L' | 'N';
+  si?: 'H' | 'L' | 'N';
+  sa?: 'H' | 'L' | 'N';
   score: number;
   severity: VulnerabilitySeverity;
   vectorString: string;
 }
+
+export type VerificationStatus =
+  | 'ai_hypothesis'
+  | 'heuristic'
+  | 'candidate'
+  | 'verified'
+  | 'remediated'
+  | 'false_positive'
+  | 'inconclusive';
 
 export interface VulnerabilityFinding {
   id: string;
@@ -258,7 +303,9 @@ export interface VulnerabilityFinding {
   pocSteps?: string[];
   references?: string[];
   cvss?: CVSSMetrics;
-  status?: 'open' | 'triaged' | 'fixed' | 'retested' | 'accepted';
+  status?: 'open' | 'triaged' | 'fixed' | 'retested' | 'accepted' | 'remediated' | 'false_positive';
+  verificationStatus?: VerificationStatus;
+  sourceTool?: string;
   patchDiff?: {
     original: string;
     patched: string;
@@ -317,7 +364,7 @@ export interface ReconAsset {
   contentType?: string;
   highInterestFlags?: string[];
   riskScore?: 'critical' | 'high' | 'medium' | 'low' | 'info';
-  source?: 'httpx' | 'subdomains' | 'endpoints' | 'nuclei' | 'reconftw' | 'js_extract' | 'manual';
+  source?: 'httpx' | 'subdomains' | 'endpoints' | 'nuclei' | 'reconftw' | 'js_extract' | 'openapi' | 'manual';
   rawEntry?: string;
   createdAt?: number;
 }

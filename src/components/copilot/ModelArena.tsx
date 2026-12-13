@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Swords,
   Send,
@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   Sparkles,
   AlertCircle,
-  Code2,
 } from 'lucide-react';
 import { providerManager } from '../../lib/providers/ProviderManager';
 import { renderMarkdown } from '../../lib/markdown';
@@ -41,7 +40,7 @@ export default function ModelArena({
   currentModel,
   settings,
   onAdoptResponse,
-  onSendToSandbox,
+  onSendToSandbox: _onSendToSandbox,
 }: ModelArenaProps) {
   const [savedModels] = useState<{ modelA?: string; modelB?: string }>(() => {
     try {
@@ -92,14 +91,8 @@ export default function ModelArena({
   const [errorB, setErrorB] = useState<string | null>(null);
   const [copiedB, setCopiedB] = useState(false);
 
-  useEffect(() => {
-    if (!modelA && availableModels.length > 0) {
-      setModelA(availableModels[0].id);
-    }
-    if (!modelB && availableModels.length > 1) {
-      setModelB(availableModels[1].id);
-    }
-  }, [availableModels, modelA, modelB]);
+  const effectiveModelA = modelA || availableModels[0]?.id || '';
+  const effectiveModelB = modelB || availableModels[1]?.id || '';
 
   const handleBroadcast = async () => {
     const query = prompt.trim();
@@ -167,9 +160,10 @@ export default function ModelArena({
             setSpeed(parseFloat((count / elapsed).toFixed(1)));
           }
         }
-      } catch (err: any) {
-        if (err.name !== 'AbortError') {
-          setError(err.message || 'Stream failed');
+      } catch (err: unknown) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          const msg = err instanceof Error ? err.message : 'Stream failed';
+          setError(msg);
         }
       } finally {
         const finalDuration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -185,8 +179,8 @@ export default function ModelArena({
 
     try {
       await Promise.all([
-        runModelStream(modelA, setResponseA, setDurationA, setSpeedA, setTokensA, setErrorA),
-        runModelStream(modelB, setResponseB, setDurationB, setSpeedB, setTokensB, setErrorB),
+        runModelStream(effectiveModelA, setResponseA, setDurationA, setSpeedA, setTokensA, setErrorA),
+        runModelStream(effectiveModelB, setResponseB, setDurationB, setSpeedB, setTokensB, setErrorB),
       ]);
     } finally {
       setIsBroadcasting(false);
@@ -211,7 +205,7 @@ export default function ModelArena({
               <span>Challenger A</span>
             </label>
             <CustomSelect
-              value={modelA}
+              value={effectiveModelA}
               onChange={setModelA}
               disabled={isBroadcasting}
               ariaLabel="Challenger A model"
@@ -229,7 +223,7 @@ export default function ModelArena({
               <span>Challenger B</span>
             </label>
             <CustomSelect
-              value={modelB}
+              value={effectiveModelB}
               onChange={setModelB}
               disabled={isBroadcasting}
               ariaLabel="Challenger B model"

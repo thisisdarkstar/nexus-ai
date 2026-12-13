@@ -4,7 +4,7 @@ export type EventCallback<T> = (payload: T) => void;
 
 class TypedEventBus {
   private static instance: TypedEventBus;
-  private listeners: Map<keyof SecurityEventMap, Set<EventCallback<any>>> = new Map();
+  private listeners: Map<keyof SecurityEventMap, Set<(payload: unknown) => void>> = new Map();
 
   private constructor() {}
 
@@ -26,7 +26,8 @@ class TypedEventBus {
     if (!this.listeners.has(event)) {
       this.listeners.set(event, new Set());
     }
-    this.listeners.get(event)!.add(callback);
+    const wrapped = callback as (payload: unknown) => void;
+    this.listeners.get(event)!.add(wrapped);
 
     return () => {
       this.unsubscribe(event, callback);
@@ -42,7 +43,7 @@ class TypedEventBus {
   ): void {
     const handlers = this.listeners.get(event);
     if (handlers) {
-      handlers.delete(callback);
+      handlers.delete(callback as (payload: unknown) => void);
       if (handlers.size === 0) {
         this.listeners.delete(event);
       }

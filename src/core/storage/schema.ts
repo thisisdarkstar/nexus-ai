@@ -1,5 +1,13 @@
+import type { MissionRunState } from '../../core/agents/types';
+import type {
+  CVSSMetrics,
+  SecurityChecklistItem,
+  VAPTReport,
+  VerificationStatus,
+} from '../../types';
+
 export const DB_NAME = 'nexus_security_workbench_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 3;
 
 export interface StorageProject {
   id: string;
@@ -36,14 +44,35 @@ export interface StorageFinding {
   cweId?: string;
   owaspCategory?: string;
   targetEndpoint?: string;
+  file?: string;
+  lineStart?: number;
+  lineEnd?: number;
   description: string;
   remediation: string;
-  status: 'open' | 'confirmed' | 'remediated' | 'false_positive' | 'wont_fix' | 'triaged' | 'fixed' | 'retested' | 'accepted';
-  cvss?: {
+  pocSteps?: string[];
+  references?: string[];
+  status:
+    | 'open'
+    | 'confirmed'
+    | 'remediated'
+    | 'false_positive'
+    | 'wont_fix'
+    | 'triaged'
+    | 'fixed'
+    | 'retested'
+    | 'accepted';
+  verificationStatus?: VerificationStatus;
+  sourceTool?: string;
+  cvss?: CVSSMetrics | {
     score: number;
     vectorString: string;
     version: '3.1' | '4.0';
   };
+  patchDiff?: {
+    original: string;
+    patched: string;
+  };
+  evidenceHashes?: string[];
   evidenceIds?: string[];
   createdAt: number;
   updatedAt: number;
@@ -58,3 +87,41 @@ export interface StorageEvidence {
   timestamp: number;
   content: string;
 }
+
+export interface StorageChecklist extends SecurityChecklistItem {
+  projectId: string;
+  updatedAt: number;
+}
+
+export interface StorageReportMeta {
+  projectId: string;
+  id: string;
+  title: string;
+  clientName: string;
+  targetScope: string;
+  assessmentType: VAPTReport['assessmentType'];
+  leadTester: string;
+  startDate: string;
+  endDate: string;
+  executiveSummary: string;
+  methodology: string;
+  status: VAPTReport['status'];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StorageHttpExchange {
+  id: string;
+  projectId: string;
+  method: string;
+  url: string;
+  requestRaw: string;
+  status?: number;
+  responseHeaders?: Record<string, string>;
+  responseBody?: string;
+  responseHash?: string;
+  timingMs?: number;
+  timestamp: number;
+}
+
+export type StorageMission = MissionRunState;

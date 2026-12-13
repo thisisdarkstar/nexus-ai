@@ -1,4 +1,5 @@
 import { Check, Copy, ExternalLink, FileCode, Search, Shield, Terminal } from 'lucide-react';
+import { sanitizeHttpUrl } from '../../lib/security/urlSanitizer';
 import type {
   CloudBucketCandidate,
   ReconDork,
@@ -107,14 +108,19 @@ export default function ReconOsintTab({
                   {copiedId === b.id ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
                   {copiedId === b.id ? 'Copied' : 'Copy'}
                 </button>
-                <a
-                  href={b.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`${styles.btn} ${styles.btnPrimary}`}
-                >
-                  <ExternalLink size={12} /> Test Bucket
-                </a>
+                {(() => {
+                  const safeBucketUrl = sanitizeHttpUrl(b.url);
+                  return safeBucketUrl ? (
+                    <a
+                      href={safeBucketUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`${styles.btn} ${styles.btnPrimary}`}
+                    >
+                      <ExternalLink size={12} /> Test Bucket
+                    </a>
+                  ) : null;
+                })()}
               </div>
             </div>
             <div className={styles.dorkQuery}>{b.url}</div>

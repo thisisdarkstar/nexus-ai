@@ -36,7 +36,7 @@ export interface PipelineStep {
   logs: string[];
   outputSummary?: string;
   executionTimeMs?: number;
-  config?: Record<string, any>;
+  config?: Record<string, unknown>;
 }
 
 export interface PipelineExecutionContext {
@@ -150,9 +150,10 @@ export class PipelineRunner {
         step.status = 'completed';
         step.executionTimeMs = Math.round(performance.now() - startTime);
         this.notifyStepUpdate(step, i);
-      } catch (err: any) {
+      } catch (err: unknown) {
         step.status = 'failed';
-        step.logs.push(`[ERROR] Step failed: ${err.message || String(err)}`);
+        const msg = err instanceof Error ? err.message : String(err);
+        step.logs.push(`[ERROR] Step failed: ${msg}`);
         step.executionTimeMs = Math.round(performance.now() - startTime);
         this.notifyStepUpdate(step, i);
         throw err;
@@ -344,12 +345,14 @@ export class PipelineRunner {
           findings.push({
             id: `FIND-${Date.now()}-${idx + 1}`,
             title: `Potential ${item.title} on ${new URL(item.assetUrl).hostname || item.assetUrl}`,
-            severity: item.severity as any,
+            severity: item.severity as VulnerabilityFinding['severity'],
             cweId: item.cweId,
             targetEndpoint: item.assetUrl,
             description: `Automated analysis identified technology fingerprint for ${item.tech}. Manual defensive verification is required.`,
             remediation: `Review defensive hardening guidelines for ${item.tech} and ensure principle of least privilege is applied.`,
             status: 'open',
+            verificationStatus: 'heuristic',
+            sourceTool: 'Workflow Pipeline',
           });
         }
 

@@ -60,4 +60,5 @@ interface Window {
 interface ChromeAISession {
   prompt?: (text: string, opts?: { signal?: AbortSignal }) => Promise<string>;
   promptStreaming?: (text: string, opts?: { signal?: AbortSignal }) => AsyncIterable<string>;
+  destroy?: () => void;
 }

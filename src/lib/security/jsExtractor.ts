@@ -115,7 +115,7 @@ const SECRET_RULES: SecretRule[] = [
     type: 'bearer_token',
     cwe: 'CWE-798',
     severity: 'high',
-    pattern: /["']Bearer\s+([a-zA-Z0-9_\-\.]{25,120})["']/g,
+    pattern: /["']Bearer\s+([a-zA-Z0-9_.-]{25,120})["']/g,
     description: 'Hardcoded Authorization: Bearer token header literal in API request call.',
   },
 ];

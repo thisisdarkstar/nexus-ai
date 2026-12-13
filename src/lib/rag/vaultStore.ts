@@ -1,4 +1,4 @@
-import { chunkDocument, estimateTokens, type DocumentChunk } from './documentChunker';
+import { chunkDocument, type DocumentChunk } from './documentChunker';
 import { simpleVectorSearch, type SearchResult } from './simpleVectorSearch';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
 

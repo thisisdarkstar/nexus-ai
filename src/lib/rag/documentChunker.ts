@@ -1,3 +1,6 @@
+import { estimateTokens } from '../tokens';
+export { estimateTokens } from '../tokens';
+
 export interface DocumentChunk {
   id: string;
   docId: string;
@@ -131,12 +134,4 @@ export function chunkDocument(
     text,
     tokenEstimate: estimateTokens(text),
   }));
-}
-
-/**
- * Fast token estimation (~3.8 characters per token for English & code)
- */
-export function estimateTokens(text: string): number {
-  if (!text) return 0;
-  return Math.ceil(text.length / 3.8);
 }

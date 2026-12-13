@@ -234,6 +234,8 @@ export function scanSourceCode(code: string, language: string = 'python'): Vulne
           remediation: rule.remediation,
           patchDiff: patch,
           status: 'open',
+          verificationStatus: 'heuristic',
+          sourceTool: 'SAST Code Auditor',
         });
       }
     });

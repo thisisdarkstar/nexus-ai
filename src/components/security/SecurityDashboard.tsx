@@ -1,22 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Activity,
   ShieldAlert,
-  Target,
-  FileText,
-  Lock,
   Download,
   Upload,
   Sparkles,
   Layers,
   CheckCircle,
-  ExternalLink,
   ChevronRight,
-  Database,
   Terminal,
 } from 'lucide-react';
-import { getActiveProjectId } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
 import { storageManager } from '../../core/storage/StorageManager';
+import type { StorageAsset, StorageFinding } from '../../core/storage/schema';
 import { evidenceVault } from '../../domain/evidence/EvidenceVault';
 import { eventBus } from '../../core/bus/EventBus';
 import { useToast } from '../../lib/toast';
@@ -37,7 +33,7 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
   const [evidenceCount, setEvidenceCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
       const [storedAssets, storedFindings, storedScope, storedEvidence] = await Promise.all([
@@ -47,31 +43,73 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
         evidenceVault.getEvidence(projectId),
       ]);
 
+      // Merge any report/scope entries recorded in projectLocalStorage for complete canonical accuracy
+      const findingMap = new Map<string, VulnerabilityFinding>();
+      for (const f of (storedFindings as unknown as VulnerabilityFinding[]) || []) {
+        findingMap.set(f.id, f);
+      }
+      try {
+        const rawReport = projectLocalStorage.getItem('nexus_security_report');
+        if (rawReport) {
+          const parsedReport = JSON.parse(rawReport) as { findings?: VulnerabilityFinding[] };
+          for (const rf of parsedReport.findings || []) {
+            if (!findingMap.has(rf.id)) findingMap.set(rf.id, rf);
+          }
+        }
+      } catch {
+        // ignore localStorage fallback errors
+      }
+
+      const mergedScope = [...(storedScope || [])];
+      try {
+        const rawScope = projectLocalStorage.getItem('nexus_security_scope');
+        if (rawScope) {
+          const localScope = JSON.parse(rawScope) as ScopeItem[];
+          for (const ls of localScope) {
+            if (!mergedScope.some((s) => s.target.toLowerCase() === ls.target.toLowerCase())) {
+              mergedScope.push(ls);
+            }
+          }
+        }
+      } catch {
+        // ignore localStorage fallback errors
+      }
+
       setAssets((storedAssets as unknown as ReconAsset[]) || []);
-      setFindings((storedFindings as unknown as VulnerabilityFinding[]) || []);
-      setScope(storedScope || []);
+      setFindings(Array.from(findingMap.values()));
+      setScope(mergedScope);
       setEvidenceCount(storedEvidence ? storedEvidence.length : 0);
     } catch (err) {
       console.error('Failed to load dashboard data from IndexedDB:', err);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [projectId]);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData();
+    }, 0);
 
-    // Listen to live events to keep dashboard synchronized
-    const unsubFinding = eventBus.subscribe('finding:added', () => loadData());
-    const unsubRecon = eventBus.subscribe('recon:assets-added', () => loadData());
-    const unsubScope = eventBus.subscribe('scope:added', () => loadData());
+    const refresh = () => {
+      void loadData();
+    };
+    const unsubs = [
+      eventBus.subscribe('finding:added', refresh),
+      eventBus.subscribe('finding:updated', refresh),
+      eventBus.subscribe('workbench:add-finding', refresh),
+      eventBus.subscribe('recon:assets-added', refresh),
+      eventBus.subscribe('workbench:add-recon-assets', refresh),
+      eventBus.subscribe('scope:added', refresh),
+      eventBus.subscribe('workbench:add-scope', refresh),
+      eventBus.subscribe('engagement:imported', refresh),
+    ];
 
     return () => {
-      unsubFinding();
-      unsubRecon();
-      unsubScope();
+      clearTimeout(timer);
+      unsubs.forEach((u) => u());
     };
-  }, [projectId]);
+  }, [loadData]);
 
   // Calculations
   const criticalCount = findings.filter((f) => f.severity === 'critical').length;
@@ -146,28 +184,33 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
 
       try {
         const text = await file.text();
-        const data = JSON.parse(text);
+        const data = JSON.parse(text) as {
+          assets?: StorageAsset[];
+          findings?: StorageFinding[];
+          scope?: Array<ScopeItem & { projectId?: string }>;
+        };
 
         if (Array.isArray(data.assets)) {
           await storageManager.saveAssets(
-            data.assets.map((a: any) => ({ ...a, projectId }))
+            data.assets.map((a) => ({ ...a, projectId }))
           );
         }
         if (Array.isArray(data.findings)) {
           await storageManager.saveFindings(
-            data.findings.map((f: any) => ({ ...f, projectId }))
+            data.findings.map((f) => ({ ...f, projectId }))
           );
         }
         if (Array.isArray(data.scope)) {
           await storageManager.saveScope(
-            data.scope.map((s: any) => ({ ...s, projectId }))
+            data.scope.map((s) => ({ ...s, projectId }))
           );
         }
 
         await loadData();
         toast('success', `Successfully imported project archive with ${data.findings?.length || 0} findings and ${data.assets?.length || 0} assets!`);
-      } catch (err: any) {
-        toast('error', `Failed to import archive: ${err.message}`);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast('error', `Failed to import archive: ${msg}`);
       }
     };
     input.click();
@@ -180,7 +223,9 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
         <div className={styles.titleArea}>
           <Activity size={28} className={styles.titleIcon} />
           <div>
-            <h2 className={styles.title}>Engagement Security Posture Dashboard</h2>
+            <h2 className={styles.title}>
+              Engagement Security Posture Dashboard{isLoading ? ' · Syncing...' : ''}
+            </h2>
             <p className={styles.subtitle}>
               Executive risk aggregation, vulnerability severity distribution & engagement project management
             </p>

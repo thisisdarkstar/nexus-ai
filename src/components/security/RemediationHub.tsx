@@ -1,5 +1,7 @@
-import { projectLocalStorage } from '../../core/storage/projectStorage';
-import React, { useState, useEffect, useMemo } from 'react';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
+import { eventBus } from '../../core/bus/EventBus';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Wrench,
   CheckCircle,
@@ -7,9 +9,7 @@ import {
   Code2,
   FileCheck,
   Check,
-  RotateCcw,
   Sparkles,
-  ArrowRight,
   Shield,
   Layers,
   Download,
@@ -17,8 +17,10 @@ import {
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
+import { resolveVerificationStatus } from '../../lib/security/verificationStatus';
 import { RegressionTestGenerator } from '../../domain/remediation/RegressionTestGenerator';
-import type { VulnerabilityFinding, VulnerabilitySeverity } from '../../types';
+import type { VulnerabilityFinding } from '../../types';
 import styles from './RemediationHub.module.css';
 
 interface RemediationHubProps {
@@ -67,6 +69,12 @@ interface GeneratedDiff {
 }
 
 function synthesizeDiff(finding: VulnerabilityFinding): GeneratedDiff {
+  if (finding.patchDiff?.original || finding.patchDiff?.patched) {
+    return {
+      vulnerable: (finding.patchDiff.original || '').split('\n').map((l) => `- ${l}`),
+      patched: (finding.patchDiff.patched || '').split('\n').map((l) => `+ ${l}`),
+    };
+  }
   const cwe = finding.cweId || '';
   const title = finding.title.toLowerCase();
 
@@ -142,21 +150,68 @@ function synthesizeDiff(finding: VulnerabilityFinding): GeneratedDiff {
   };
 }
 
+function readLocalReportFindings(): VulnerabilityFinding[] {
+  try {
+    const raw = projectLocalStorage.getItem('nexus_security_report');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.findings)) {
+        return parsed.findings as VulnerabilityFinding[];
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
 export default function RemediationHub({ onSendToAI }: RemediationHubProps) {
   const [findings, setFindings] = useState<VulnerabilityFinding[]>(() => {
+    const local = readLocalReportFindings();
+    return local.length > 0 ? local : DEFAULT_FINDINGS;
+  });
+
+  const syncFromStores = useCallback(async () => {
     try {
-      const raw = projectLocalStorage.getItem('nexus_security_report');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.findings) && parsed.findings.length > 0) {
-          return parsed.findings;
-        }
+      const pid = getActiveProjectId();
+      const idbFindings = (await storageManager.getFindings(pid)) as unknown as VulnerabilityFinding[];
+      const local = readLocalReportFindings();
+      const byId = new Map<string, VulnerabilityFinding>();
+      for (const f of idbFindings) byId.set(f.id, f);
+      for (const f of local) byId.set(f.id, f);
+      const merged = Array.from(byId.values());
+      if (merged.length > 0) {
+        setFindings(merged);
       }
     } catch {
-      // fallback
+      // fall back cleanly to synchronous local report state
     }
-    return DEFAULT_FINDINGS;
-  });
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void syncFromStores();
+    }, 0);
+    const unsub1 = eventBus.subscribe('finding:added', () => {
+      void syncFromStores();
+    });
+    const unsub2 = eventBus.subscribe('finding:updated', () => {
+      void syncFromStores();
+    });
+    const unsub3 = eventBus.subscribe('workbench:add-finding', () => {
+      void syncFromStores();
+    });
+    const unsub4 = eventBus.subscribe('engagement:imported', () => {
+      void syncFromStores();
+    });
+    return () => {
+      clearTimeout(timer);
+      unsub1();
+      unsub2();
+      unsub3();
+      unsub4();
+    };
+  }, [syncFromStores]);
 
   const [selectedId, setSelectedId] = useState<string>(findings[0]?.id || '');
   const [verificationSteps, setVerificationSteps] = useState<Record<string, boolean>>({});
@@ -166,6 +221,19 @@ export default function RemediationHub({ onSendToAI }: RemediationHubProps) {
   const selectedFinding = useMemo(() => {
     return findings.find((f) => f.id === selectedId) || findings[0];
   }, [findings, selectedId]);
+
+  useEffect(() => {
+    if (!selectedFinding) return;
+    const epistemic = resolveVerificationStatus(selectedFinding);
+    securityFocusStore.setFocus({
+      tab: 'remediation',
+      itemId: selectedFinding.id,
+      itemLabel: `${selectedFinding.id} (${selectedFinding.status || 'open'})`,
+      summary: `Remediation Target: [${selectedFinding.severity.toUpperCase()}] [${epistemic.toUpperCase()}] ${selectedFinding.title}\nStatus: ${
+        selectedFinding.status || 'open'
+      } | Endpoint: ${selectedFinding.targetEndpoint || selectedFinding.file || 'N/A'}\nFramework: ${testFramework}`,
+    });
+  }, [selectedFinding, testFramework]);
 
   const generatedSuite = useMemo(() => {
     if (!selectedFinding) return null;
@@ -181,7 +249,9 @@ export default function RemediationHub({ onSendToAI }: RemediationHubProps) {
 
   const metrics = useMemo(() => {
     const total = findings.length;
-    const fixed = findings.filter((f) => f.status === 'fixed' || f.status === 'retested').length;
+    const fixed = findings.filter(
+      (f) => f.status === 'fixed' || f.status === 'retested' || f.status === 'remediated'
+    ).length;
     const inProgress = findings.filter((f) => f.status === 'triaged').length;
     const open = findings.filter((f) => !f.status || f.status === 'open').length;
     return { total, fixed, inProgress, open };
@@ -189,9 +259,24 @@ export default function RemediationHub({ onSendToAI }: RemediationHubProps) {
 
   const handleStatusChange = (newStatus: VulnerabilityFinding['status']) => {
     if (!selectedFinding) return;
+    const nextVerification =
+      newStatus === 'retested'
+        ? 'verified'
+        : newStatus === 'fixed' || newStatus === 'remediated'
+          ? 'remediated'
+          : selectedFinding.verificationStatus;
+
     setFindings((prev) =>
-      prev.map((f) => (f.id === selectedFinding.id ? { ...f, status: newStatus } : f))
+      prev.map((f) =>
+        f.id === selectedFinding.id
+          ? { ...f, status: newStatus, verificationStatus: nextVerification }
+          : f
+      )
     );
+    workbenchBridge.updateFinding(selectedFinding.id, {
+      status: newStatus,
+      verificationStatus: nextVerification,
+    });
   };
 
   const handleToggleCheck = (stepKey: string) => {

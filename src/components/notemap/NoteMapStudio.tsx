@@ -80,9 +80,9 @@ export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioPr
   }, [workspace]);
 
   // Mount overlay lazily on first open and keep mounted across close/reopen
-  useEffect(() => {
-    if (isOpen) setHasMounted(true);
-  }, [isOpen]);
+  if (isOpen && !hasMounted) {
+    setHasMounted(true);
+  }
 
   // Listen for CommandPalette & Workbench cross-module bridge actions
   useEffect(() => {

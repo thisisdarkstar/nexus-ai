@@ -1,29 +1,32 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
   FileCode,
-  ShieldAlert,
   ShieldCheck,
   Lock,
   Unlock,
   AlertTriangle,
   Upload,
   Sparkles,
-  ExternalLink,
   PlusCircle,
-  Search,
-  Filter,
-  CheckSquare,
 } from 'lucide-react';
-import { OpenApiParser, type ApiAuditResult, type ApiEndpoint, type HttpMethod, type ApiRiskLevel } from '../../domain/api/OpenApiParser';
+import { OpenApiParser, type ApiAuditResult, type ApiEndpoint } from '../../domain/api/OpenApiParser';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
-import { eventBus } from '../../core/bus/EventBus';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
 import { useToast } from '../../lib/toast';
 import CustomSelect from '../common/CustomSelect';
+import type { VulnerabilitySeverity } from '../../types';
 import styles from './ApiStudio.module.css';
 
 interface ApiStudioProps {
   onSendToAI?: (prompt: string) => void;
 }
+
+const AUTH_FILTER_OPTIONS = [
+  { value: 'ALL', label: 'All Auth' },
+  { value: 'unauthenticated', label: 'Unauthenticated' },
+  { value: 'authenticated', label: 'Authenticated' },
+];
 
 const METHOD_OPTIONS = [
   { value: 'ALL', label: 'All Methods' },
@@ -263,8 +266,8 @@ export default function ApiStudio({ onSendToAI }: ApiStudioProps) {
       setAuditResult(parsed);
       setSelectedEndpointId(parsed.endpoints[0]?.id || null);
       setShowSpecEditor(false);
-    } catch (err: any) {
-      setParseError(err.message || 'Failed to parse specification');
+    } catch (err: unknown) {
+      setParseError(err instanceof Error ? err.message : 'Failed to parse specification');
     }
   };
 
@@ -288,19 +291,31 @@ export default function ApiStudio({ onSendToAI }: ApiStudioProps) {
     return auditResult.endpoints.find((e) => e.id === selectedEndpointId) || filteredEndpoints[0] || null;
   }, [auditResult.endpoints, selectedEndpointId, filteredEndpoints]);
 
+  useEffect(() => {
+    if (!selectedEndpoint) return;
+    securityFocusStore.setFocus({
+      tab: 'api_studio',
+      itemId: selectedEndpoint.id,
+      itemLabel: `${selectedEndpoint.method} ${selectedEndpoint.path}`,
+      summary: `OpenAPI Spec: ${auditResult.title} (${auditResult.endpoints.length} routes)\nSelected Route: [${selectedEndpoint.method}] ${selectedEndpoint.path} | Auth: ${
+        selectedEndpoint.isUnauthenticated ? 'UNAUTHENTICATED' : selectedEndpoint.securityRequirements.join(', ')
+      } | Risk: ${selectedEndpoint.riskLevel.toUpperCase()}\nReasons: ${selectedEndpoint.riskReasons.join('; ') || 'None'}`,
+    });
+  }, [selectedEndpoint, auditResult.title, auditResult.endpoints.length]);
+
   const handleSendToReportStudio = (endpoint: ApiEndpoint) => {
-    eventBus.publish('finding:added', {
-      finding: {
-        id: `API-FIND-${Date.now()}`,
-        title: `API Security Gap: [${endpoint.method}] ${endpoint.path} (${endpoint.riskLevel.toUpperCase()})`,
-        severity: endpoint.riskLevel as any,
-        cweId: endpoint.owaspCategories[0]?.split(' ')[0] || 'CWE-285',
-        owaspCategory: endpoint.owaspCategories[0] || 'API Security',
-        targetEndpoint: `${auditResult.basePath.replace(/\/$/, '')}${endpoint.path}`,
-        description: `OpenAPI contract review detected security anomalies on ${endpoint.method} ${endpoint.path}.\n\nObserved Gaps:\n${endpoint.riskReasons.map((r) => `- ${r}`).join('\n')}`,
-        remediation: `Enforce strict role-based access control (RBAC), require authentication schemes, and validate user ownership on direct object identifiers.`,
-        status: 'open',
-      },
+    workbenchBridge.addFinding({
+      id: `API-FIND-${Date.now()}`,
+      title: `API Security Gap: [${endpoint.method}] ${endpoint.path} (${endpoint.riskLevel.toUpperCase()})`,
+      severity: endpoint.riskLevel as VulnerabilitySeverity,
+      cweId: endpoint.owaspCategories[0]?.split(' ')[0] || 'CWE-285',
+      owaspCategory: endpoint.owaspCategories[0] || 'API Security',
+      targetEndpoint: `${auditResult.basePath.replace(/\/$/, '')}${endpoint.path}`,
+      description: `OpenAPI contract review detected security anomalies on ${endpoint.method} ${endpoint.path}.\n\nObserved Gaps:\n${endpoint.riskReasons.map((r) => `- ${r}`).join('\n')}`,
+      remediation: `Enforce strict role-based access control (RBAC), require authentication schemes, and validate user ownership on direct object identifiers.`,
+      status: 'open',
+      verificationStatus: 'heuristic',
+      sourceTool: 'openapi_audit',
     });
     toast('success', `Filed vulnerability finding for ${endpoint.method} ${endpoint.path} into Report Studio!`);
   };
@@ -496,6 +511,12 @@ Please provide:
               onChange={(val) => setFilterRisk(val)}
               options={RISK_OPTIONS}
               style={{ minWidth: '120px' }}
+            />
+            <CustomSelect
+              value={filterAuth}
+              onChange={(val) => setFilterAuth(val)}
+              options={AUTH_FILTER_OPTIONS}
+              style={{ minWidth: '135px' }}
             />
           </div>
 

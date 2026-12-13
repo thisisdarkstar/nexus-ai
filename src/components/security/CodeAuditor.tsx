@@ -15,6 +15,8 @@ import CustomSelect from '../common/CustomSelect';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
 import { scanSourceCode } from '../../lib/security/sastScanner';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
+import { getVerificationMeta } from '../../lib/security/verificationStatus';
 import type { VulnerabilityFinding } from '../../types';
 import styles from './CodeAuditor.module.css';
 
@@ -183,16 +185,15 @@ export default function CodeAuditor({
     }
   }, [code, language, selectedSample, findings]);
 
-  useEffect(() => {
-    if (initialCode) {
-      setCode(initialCode);
-      const localFindings = scanSourceCode(initialCode, language);
-      if (localFindings.length > 0) {
-        setFindings(localFindings);
-      }
+  const [prevInitialCode, setPrevInitialCode] = useState(initialCode);
+  if (initialCode && initialCode !== prevInitialCode) {
+    setPrevInitialCode(initialCode);
+    setCode(initialCode);
+    const localFindings = scanSourceCode(initialCode, language);
+    if (localFindings.length > 0) {
+      setFindings(localFindings);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCode]);
+  }
 
   const handleSelectSample = (sampleId: string) => {
     setSelectedSample(sampleId);
@@ -228,10 +229,25 @@ export default function CodeAuditor({
   };
 
   const exportFindingToReport = (finding: VulnerabilityFinding) => {
-    workbenchBridge.addFinding(finding);
+    workbenchBridge.addFinding({
+      ...finding,
+      verificationStatus: finding.verificationStatus || 'heuristic',
+      sourceTool: finding.sourceTool || 'SAST Code Auditor',
+    });
     setExportedFindingId(finding.id);
     setTimeout(() => setExportedFindingId(null), 2500);
   };
+
+  useEffect(() => {
+    securityFocusStore.setFocus({
+      tab: 'auditor',
+      itemId: selectedSample,
+      itemLabel: `SAST (${language})`,
+      summary: `Language: ${language} | Lines: ${code ? code.split('\n').length : 0} | Heuristic Matches: ${findings.length}${
+        findings[0] ? `\nTop Heuristic: [${findings[0].severity.toUpperCase()}] ${findings[0].title} (${findings[0].cweId || 'CWE-N/A'})` : ''
+      }`,
+    });
+  }, [selectedSample, language, code, findings]);
 
   return (
     <div className={styles.auditorContainer}>
@@ -319,7 +335,23 @@ export default function CodeAuditor({
               <span className={styles.findingTitle}>
                 <ShieldAlert size={16} /> {finding.title}
               </span>
-              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                {(() => {
+                  const meta = getVerificationMeta(finding);
+                  return (
+                    <span
+                      className={styles.badge}
+                      style={{
+                        color: meta.color,
+                        background: meta.bg,
+                        borderColor: meta.border,
+                      }}
+                      title={meta.description}
+                    >
+                      {meta.shortLabel}
+                    </span>
+                  );
+                })()}
                 {finding.lineStart && (
                   <span className={styles.badge} style={{ opacity: 0.8 }}>
                     Line {finding.lineStart}

@@ -1,7 +1,7 @@
 import { executionPolicyGuard, type ExecutionRequest, type ExecutionValidationResult } from '../core/policy/ExecutionPolicyGuard';
 import { evidenceVault } from '../domain/evidence/EvidenceVault';
 import { storageManager } from '../core/storage/StorageManager';
-import { eventBus } from '../core/bus/EventBus';
+import { runnerClient } from './companion/RunnerClient';
 import type { ScopeItem } from '../types';
 
 export interface ReplayDispatchResponse {
@@ -12,6 +12,7 @@ export interface ReplayDispatchResponse {
   body?: string;
   timingMs?: number;
   responseHash?: string;
+  viaCompanionRunner?: boolean;
   error?: string;
   validation: ExecutionValidationResult;
 }
@@ -29,24 +30,109 @@ export class ReplayService {
   }
 
   /**
+   * Re-validates 3xx redirect locations against engagement scope and finalizes SHA-256 + audit logging.
+   */
+  private async finalizeAuthorizedResponse(params: {
+    status: number;
+    statusText: string;
+    resHeaders: Record<string, string>;
+    bodyText: string;
+    timingMs: number;
+    request: ExecutionRequest;
+    scopeRules: ScopeItem[];
+    validation: ExecutionValidationResult;
+    viaCompanionRunner: boolean;
+  }): Promise<ReplayDispatchResponse> {
+    const { status, statusText, resHeaders, bodyText, timingMs, request, scopeRules, validation, viaCompanionRunner } =
+      params;
+
+    const locationHeader = Object.entries(resHeaders).find(([k]) => k.toLowerCase() === 'location')?.[1];
+    if (status >= 300 && status < 400 && locationHeader) {
+      let redirectTarget = locationHeader;
+      if (!redirectTarget.includes('://')) {
+        redirectTarget = new URL(redirectTarget, request.url).toString();
+      }
+
+      const redirectValidation = executionPolicyGuard.validateRequest(
+        {
+          ...request,
+          url: redirectTarget,
+          method: 'GET',
+        },
+        scopeRules
+      );
+
+      if (!redirectValidation.allowed) {
+        executionPolicyGuard.finalizeReservedExecution(request, {
+          allowed: false,
+          reason: `Redirect target '${redirectTarget}' violates scope or policy. Blocked.`,
+          rejectionCode: redirectValidation.rejectionCode,
+        });
+        return {
+          success: false,
+          status,
+          statusText,
+          headers: resHeaders,
+          error: `Redirect blocked by Policy Guard: Target '${redirectTarget}' is out of scope.`,
+          validation: redirectValidation,
+          timingMs,
+          viaCompanionRunner,
+        };
+      }
+    }
+
+    const responseHash = await evidenceVault.computeSha256(bodyText);
+
+    executionPolicyGuard.finalizeReservedExecution(request, validation, {
+      timingMs,
+      responseStatus: status,
+      responseSize: bodyText.length,
+    });
+
+    return {
+      success: true,
+      status,
+      statusText,
+      headers: resHeaders,
+      body: bodyText,
+      timingMs,
+      responseHash,
+      viaCompanionRunner,
+      validation,
+    };
+  }
+
+  /**
    * Safely dispatches an HTTP request through the strict Execution Policy Guard,
    * enforcing scope boundaries, rate limits, request budgets, and redirect safety.
+   * Uses the local authenticated Companion Runner (`/api/http-replay`) when configured
+   * to bypass browser CORS restrictions while keeping scope/SSRF enforcement fail-closed.
    */
   public async dispatchAuthorizedRequest(
     request: ExecutionRequest,
     projectId: string = 'default',
     timeoutMs: number = 8000
   ): Promise<ReplayDispatchResponse> {
-    // 1. Fetch current scope rules from active project
+    // 1. Fetch current scope rules from active project (fail-closed on storage error)
     let scopeRules: ScopeItem[] = [];
     try {
       scopeRules = await storageManager.getScope(projectId);
-    } catch {
-      // Fallback
+    } catch (err) {
+      const failureValidation: ExecutionValidationResult = {
+        allowed: false,
+        reason: `Failed to read authorized engagement scope (${err instanceof Error ? err.message : 'storage error'}). Execution halted by fail-closed policy.`,
+        rejectionCode: 'OUT_OF_SCOPE',
+      };
+      executionPolicyGuard.finalizeReservedExecution(request, failureValidation);
+      return {
+        success: false,
+        error: `Policy Guard Rejection [OUT_OF_SCOPE]: ${failureValidation.reason}`,
+        validation: failureValidation,
+      };
     }
 
-    // 2. Validate request against policy guard
-    const validation = executionPolicyGuard.validateRequest(request, scopeRules);
+    // 2. Atomically validate AND reserve rate-limit/budget slot before async dispatch
+    const validation = executionPolicyGuard.reserveExecutionSlot(request, scopeRules);
     if (!validation.allowed) {
       return {
         success: false,
@@ -55,7 +141,84 @@ export class ReplayService {
       };
     }
 
-    // 3. Dispatch controlled fetch with timeout & manual redirect check
+    // 3. Route through desktop Burp-style Companion Runner HTTP relay when configured
+    let companionOfflineNote = '';
+    if (runnerClient.isConfigured()) {
+      const relayStart = performance.now();
+      const relay = await runnerClient.dispatchHttpReplay({
+        url: request.url,
+        method: request.method,
+        headers: request.headers,
+        body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? request.body : undefined,
+        timeoutMs,
+        allowLocalhostFixtures: executionPolicyGuard.getConfig().allowLocalhostFixtures,
+      });
+
+      const timingMs = relay.timingMs ?? Math.round(performance.now() - relayStart);
+
+      if (relay.status === 'ok') {
+        return this.finalizeAuthorizedResponse({
+          status: relay.httpStatus ?? 200,
+          statusText: relay.statusText || 'OK',
+          resHeaders: relay.headers || {},
+          bodyText: relay.body ?? '',
+          timingMs,
+          request,
+          scopeRules,
+          validation,
+          viaCompanionRunner: true,
+        });
+      }
+
+      if (relay.status === 'blocked') {
+        const isAuthRejection = relay.httpStatus === 401;
+        if (isAuthRejection) {
+          executionPolicyGuard.finalizeReservedExecution(request, validation, {
+            timingMs,
+            responseStatus: 0,
+          });
+          return {
+            success: false,
+            error: relay.error || 'Companion runner rejected Bearer token (HTTP 401).',
+            validation,
+            timingMs,
+            viaCompanionRunner: false,
+          };
+        }
+
+        const ssrfValidation: ExecutionValidationResult = {
+          allowed: false,
+          rejectionCode: 'BLOCKED_HOST',
+          reason: relay.error || 'Target rejected by companion SSRF guard.',
+        };
+        executionPolicyGuard.finalizeReservedExecution(request, ssrfValidation);
+        return {
+          success: false,
+          error: `Policy Guard Rejection [BLOCKED_HOST]: ${ssrfValidation.reason}`,
+          validation: ssrfValidation,
+          timingMs,
+        };
+      }
+
+      if (relay.status === 'error') {
+        executionPolicyGuard.finalizeReservedExecution(request, validation, {
+          timingMs,
+          responseStatus: 0,
+        });
+        return {
+          success: false,
+          error: relay.error || 'Companion upstream relay error.',
+          validation,
+          timingMs,
+          viaCompanionRunner: true,
+        };
+      }
+
+      // requires_local_runner (offline/unreachable) -> fall back to browser fetch and keep diagnostic note
+      companionOfflineNote = relay.error ? `${relay.error} ` : '';
+    }
+
+    // 4. Fallback: Dispatch controlled browser fetch with timeout & manual redirect check
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const startTime = performance.now();
@@ -77,72 +240,31 @@ export class ReplayService {
       clearTimeout(timer);
       const timingMs = Math.round(performance.now() - startTime);
 
-      // Extract response headers
       const resHeaders: Record<string, string> = {};
       response.headers.forEach((val, key) => {
         resHeaders[key] = val;
       });
 
-      // Redirect Re-Validation (SSRF escape prevention)
-      if (response.status >= 300 && response.status < 400 && resHeaders['location']) {
-        let redirectTarget = resHeaders['location'];
-        if (!redirectTarget.includes('://')) {
-          redirectTarget = new URL(redirectTarget, request.url).toString();
-        }
-
-        const redirectValidation = executionPolicyGuard.validateRequest(
-          {
-            ...request,
-            url: redirectTarget,
-            method: 'GET',
-          },
-          scopeRules
-        );
-
-        if (!redirectValidation.allowed) {
-          executionPolicyGuard.recordExecution(request, {
-            allowed: false,
-            reason: `Redirect target '${redirectTarget}' violates scope or policy. Blocked.`,
-            rejectionCode: redirectValidation.rejectionCode,
-          });
-          return {
-            success: false,
-            status: response.status,
-            statusText: response.statusText,
-            headers: resHeaders,
-            error: `Redirect blocked by Policy Guard: Target '${redirectTarget}' is out of scope.`,
-            validation: redirectValidation,
-            timingMs,
-          };
-        }
-      }
-
       const bodyText = await response.text();
-      const responseHash = await evidenceVault.computeSha256(bodyText);
-
-      // Record successful execution
-      executionPolicyGuard.recordExecution(request, validation, {
-        timingMs,
-        responseStatus: response.status,
-        responseSize: bodyText.length,
-      });
-
-      return {
-        success: true,
+      return await this.finalizeAuthorizedResponse({
         status: response.status,
         statusText: response.statusText,
-        headers: resHeaders,
-        body: bodyText,
+        resHeaders,
+        bodyText,
         timingMs,
-        responseHash,
+        request,
+        scopeRules,
         validation,
-      };
-    } catch (err: any) {
+        viaCompanionRunner: false,
+      });
+    } catch (err: unknown) {
       clearTimeout(timer);
       const timingMs = Math.round(performance.now() - startTime);
-      const errorMsg = err.name === 'AbortError' ? `Request timed out after ${timeoutMs}ms` : err.message || 'Network dispatch error';
+      const errObj = err instanceof Error ? err : new Error(String(err));
+      const baseMsg = errObj.name === 'AbortError' ? `Request timed out after ${timeoutMs}ms` : errObj.message || 'Network dispatch error';
+      const errorMsg = companionOfflineNote ? `${companionOfflineNote}Direct browser fallback failed: ${baseMsg}` : baseMsg;
 
-      executionPolicyGuard.recordExecution(request, validation, {
+      executionPolicyGuard.finalizeReservedExecution(request, validation, {
         timingMs,
         responseStatus: 0,
       });
@@ -152,6 +274,7 @@ export class ReplayService {
         error: errorMsg,
         validation,
         timingMs,
+        viaCompanionRunner: false,
       };
     }
   }

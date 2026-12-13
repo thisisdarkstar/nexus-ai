@@ -66,28 +66,81 @@ export interface ApiAuditResult {
   }>;
 }
 
+interface RawOpenApiSecurityScheme {
+  type?: string;
+  scheme?: string;
+  in?: string;
+  name?: string;
+  description?: string;
+}
+
+interface RawOpenApiParam {
+  name?: string;
+  in?: string;
+  required?: boolean;
+  schema?: { type?: string };
+  type?: string;
+  description?: string;
+}
+
+interface RawOpenApiOperation {
+  operationId?: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  security?: Array<Record<string, unknown>>;
+  parameters?: RawOpenApiParam[];
+  requestBody?: { content?: Record<string, unknown> };
+  responses?: Record<string, unknown>;
+}
+
+interface RawOpenApiPathItem {
+  parameters?: RawOpenApiParam[];
+  get?: RawOpenApiOperation;
+  post?: RawOpenApiOperation;
+  put?: RawOpenApiOperation;
+  delete?: RawOpenApiOperation;
+  patch?: RawOpenApiOperation;
+  options?: RawOpenApiOperation;
+  head?: RawOpenApiOperation;
+}
+
+interface RawOpenApiSpec {
+  openapi?: string;
+  swagger?: string;
+  info?: { title?: string; version?: string };
+  servers?: Array<{ url?: string }>;
+  basePath?: string;
+  components?: { securitySchemes?: Record<string, RawOpenApiSecurityScheme> };
+  securityDefinitions?: Record<string, RawOpenApiSecurityScheme>;
+  security?: Array<Record<string, unknown>>;
+  paths?: Record<string, RawOpenApiPathItem>;
+}
+
 export class OpenApiParser {
   /**
    * Parses raw JSON or YAML string into structured API audit result.
    */
   public static parse(content: string): ApiAuditResult {
-    let parsed: any;
+    let rawParsed: unknown;
     try {
       // Try JSON first
-      parsed = JSON.parse(content);
+      rawParsed = JSON.parse(content);
     } catch {
       // Fallback to YAML
       try {
-        parsed = loadYaml(content);
-      } catch (err: any) {
-        throw new Error(`Failed to parse OpenAPI/Swagger content: ${err.message || 'Invalid syntax'}`);
+        rawParsed = loadYaml(content);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Invalid syntax';
+        throw new Error(`Failed to parse OpenAPI/Swagger content: ${msg}`);
       }
     }
 
-    if (!parsed || typeof parsed !== 'object') {
+    if (!rawParsed || typeof rawParsed !== 'object') {
       throw new Error('Parsed document is not a valid JSON or YAML object');
     }
 
+    const parsed = rawParsed as RawOpenApiSpec;
     const isOpenApi3 = Boolean(parsed.openapi && String(parsed.openapi).startsWith('3.'));
     const isSwagger2 = Boolean(parsed.swagger && String(parsed.swagger).startsWith('2.'));
 
@@ -110,7 +163,7 @@ export class OpenApiParser {
     // Security Schemes
     const securitySchemes: ApiSecurityScheme[] = [];
     if (isOpenApi3 && parsed.components?.securitySchemes) {
-      for (const [id, scheme] of Object.entries<any>(parsed.components.securitySchemes)) {
+      for (const [id, scheme] of Object.entries<RawOpenApiSecurityScheme>(parsed.components.securitySchemes)) {
         securitySchemes.push({
           id,
           type: scheme.type || 'unknown',
@@ -121,7 +174,7 @@ export class OpenApiParser {
         });
       }
     } else if (isSwagger2 && parsed.securityDefinitions) {
-      for (const [id, scheme] of Object.entries<any>(parsed.securityDefinitions)) {
+      for (const [id, scheme] of Object.entries<RawOpenApiSecurityScheme>(parsed.securityDefinitions)) {
         securitySchemes.push({
           id,
           type: scheme.type || 'unknown',
@@ -151,14 +204,15 @@ export class OpenApiParser {
     const BOLA_PARAM_PATTERNS = [/id$/i, /uuid$/i, /account/i, /user/i, /org/i, /tenant/i, /order/i];
     const SAFE_PUBLIC_PATHS = ['/health', '/ping', '/status', '/version', '/docs', '/favicon.ico', '/swagger', '/openapi'];
 
-    for (const [pathStr, pathItem] of Object.entries<any>(paths)) {
+    for (const [pathStr, pathItem] of Object.entries<RawOpenApiPathItem>(paths)) {
       if (!pathItem || typeof pathItem !== 'object') continue;
 
       const pathLevelParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
 
       const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'HEAD'];
       for (const method of methods) {
-        const operation = pathItem[method.toLowerCase()];
+        const opKey = method.toLowerCase() as keyof Omit<RawOpenApiPathItem, 'parameters'>;
+        const operation = pathItem[opKey];
         if (!operation || typeof operation !== 'object') continue;
 
         // Determine security requirements
@@ -184,9 +238,9 @@ export class OpenApiParser {
 
         // Parameters
         const combinedParams = [...pathLevelParams, ...(Array.isArray(operation.parameters) ? operation.parameters : [])];
-        const parameters: ApiEndpointParam[] = combinedParams.map((p: any) => ({
+        const parameters: ApiEndpointParam[] = combinedParams.map((p) => ({
           name: p.name || 'param',
-          in: p.in || 'query',
+          in: (p.in as ApiEndpointParam['in']) || 'query',
           required: Boolean(p.required),
           type: p.schema?.type || p.type || 'string',
           description: p.description,

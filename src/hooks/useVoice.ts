@@ -41,10 +41,23 @@ export function useVoice(): VoiceHook {
   const isManualStopRef = useRef(false);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onTranscriptRef = useRef<((text: string) => void) | null>(null);
+  const startListeningRef = useRef<((onTranscript?: ((text: string) => void) | null) => void) | null>(null);
   const preferredVoiceNameRef = useRef('');
 
   const setPreferredVoice = useCallback((name: string) => {
     preferredVoiceNameRef.current = name || '';
+  }, []);
+
+  const stopSpeaking = useCallback(() => {
+    if (currentUtteranceRef.current) {
+      currentUtteranceRef.current.onend = null;
+      currentUtteranceRef.current.onerror = null;
+    }
+    if (synthRef.current) {
+      synthRef.current.cancel();
+    }
+    setIsSpeaking(false);
+    currentUtteranceRef.current = null;
   }, []);
 
   const startListeningInternal = useCallback(
@@ -118,7 +131,7 @@ export function useVoice(): VoiceHook {
           }
           restartTimerRef.current = setTimeout(() => {
             if (!isManualStopRef.current && onTranscriptRef.current) {
-              startListeningInternal(onTranscriptRef.current);
+              startListeningRef.current?.(onTranscriptRef.current);
             }
           }, 500);
         }
@@ -132,7 +145,7 @@ export function useVoice(): VoiceHook {
           }
           restartTimerRef.current = setTimeout(() => {
             if (!isManualStopRef.current && onTranscriptRef.current) {
-              startListeningInternal(onTranscriptRef.current);
+              startListeningRef.current?.(onTranscriptRef.current);
             }
           }, 300);
         }
@@ -207,19 +220,11 @@ export function useVoice(): VoiceHook {
 
     currentUtteranceRef.current = utterance;
     synthRef.current.speak(utterance);
-  }, []);
+  }, [stopSpeaking]);
 
-  const stopSpeaking = useCallback(() => {
-    if (currentUtteranceRef.current) {
-      currentUtteranceRef.current.onend = null;
-      currentUtteranceRef.current.onerror = null;
-    }
-    if (synthRef.current) {
-      synthRef.current.cancel();
-    }
-    setIsSpeaking(false);
-    currentUtteranceRef.current = null;
-  }, []);
+  useEffect(() => {
+    startListeningRef.current = startListeningInternal;
+  }, [startListeningInternal]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -240,7 +245,7 @@ export function useVoice(): VoiceHook {
       stopListening();
       stopSpeaking();
     };
-  }, []);
+  }, [stopListening, stopSpeaking]);
 
   const toggleListening = useCallback(
     (onTranscript?: (text: string) => void) => {

@@ -275,3 +275,70 @@ export function computeResponseDiff(
   }
   return diff;
 }
+
+/**
+ * Updates a header line at `headerIndex` cleanly inside a raw HTTP request string.
+ */
+export function updateRawHttpHeader(
+  rawText: string,
+  headerIndex: number,
+  newKey: string,
+  newValue: string
+): string {
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  let blankIdx = lines.findIndex((l, idx) => idx > 0 && l.trim() === '');
+  if (blankIdx === -1) blankIdx = lines.length;
+
+  const headerPositions: number[] = [];
+  for (let i = 1; i < blankIdx; i++) {
+    if (lines[i].includes(':')) {
+      headerPositions.push(i);
+    }
+  }
+
+  const targetLineIdx = headerPositions[headerIndex];
+  if (targetLineIdx !== undefined) {
+    lines[targetLineIdx] = `${newKey}: ${newValue}`;
+  } else if (newKey.trim()) {
+    lines.splice(blankIdx, 0, `${newKey}: ${newValue}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Updates or appends a URL query parameter inside a raw HTTP request's request-target line.
+ */
+export function updateRawHttpQueryParam(
+  rawText: string,
+  paramIndex: number,
+  newKey: string,
+  newValue: string
+): string {
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const firstLine = lines[0] || 'GET / HTTP/1.1';
+  const parts = firstLine.trim().split(/\s+/);
+  const method = parts[0] || 'GET';
+  const rawPath = parts[1] || '/';
+  const version = parts[2] || 'HTTP/1.1';
+
+  const qIdx = rawPath.indexOf('?');
+  const basePath = qIdx >= 0 ? rawPath.slice(0, qIdx) : rawPath;
+  const qs = qIdx >= 0 ? rawPath.slice(qIdx + 1) : '';
+  const searchParams = new URLSearchParams(qs);
+  const entries = Array.from(searchParams.entries());
+
+  if (paramIndex >= 0 && paramIndex < entries.length) {
+    entries[paramIndex] = [newKey, newValue];
+  } else if (newKey.trim()) {
+    entries.push([newKey, newValue]);
+  }
+
+  const rebuiltQs = new URLSearchParams();
+  for (const [k, v] of entries) {
+    if (k.trim()) rebuiltQs.append(k, v);
+  }
+  const qsStr = rebuiltQs.toString();
+  const nextPath = qsStr ? `${basePath}?${qsStr}` : basePath;
+  lines[0] = `${method} ${nextPath} ${version}`;
+  return lines.join('\n');
+}

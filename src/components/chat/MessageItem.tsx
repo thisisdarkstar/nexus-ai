@@ -30,7 +30,8 @@ import type { Message, Settings, AvailableModel, CitationSource } from '../../ty
 import styles from './MessageItem.module.css';
 
 function LiveThinkingStatus({ startedAt }: { startedAt?: number }) {
-  const startRef = useRef<number>(startedAt ?? Date.now());
+  const [initialNow] = useState<number>(() => startedAt ?? Date.now());
+  const startRef = useRef<number>(initialNow);
   const [elapsed, setElapsed] = useState<number>(() =>
     startedAt ? Math.max(0, (Date.now() - startedAt) / 1000) : 0
   );
@@ -107,7 +108,12 @@ function extractActionCards(content: string): ActionCardData[] {
           title,
           finding: {
             title,
-            severity: (sevMatch ? sevMatch[1].toLowerCase() : 'high') as any,
+            severity: (sevMatch ? sevMatch[1].toLowerCase() : 'high') as
+              | 'critical'
+              | 'high'
+              | 'medium'
+              | 'low'
+              | 'info',
             cweId: cweMatch ? cweMatch[1] : undefined,
             owaspCategory: owaspMatch ? owaspMatch[1] : undefined,
             description: `Identified by security AI: ${title}`,
@@ -178,7 +184,7 @@ function injectActionButtons(el: HTMLElement) {
     decBtn.title = 'Inspect in Decoders & JWT Hub';
     decBtn.onclick = (e) => {
       e.stopPropagation();
-      eventBus.publish('open-security', { tab: 'decoders', code: getCode() });
+      eventBus.publish('open-security', { tab: 'decoders', input: getCode() });
     };
     bar.appendChild(decBtn);
 
@@ -230,7 +236,6 @@ export default memo(function MessageItem({
   const bodyRef = useRef<HTMLDivElement>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [showRetryMenu, setShowRetryMenu] = useState(false);
-  const [renderKey, setRenderKey] = useState(0);
   const [selectedCitation, setSelectedCitation] = useState<CitationSource | null>(null);
   const [copiedExcerpt, setCopiedExcerpt] = useState(false);
 
@@ -239,7 +244,7 @@ export default memo(function MessageItem({
     requestAnimationFrame(() => {
       if (bodyRef.current) injectActionButtons(bodyRef.current);
     });
-  }, [msg.content, showRaw, renderKey]);
+  }, [msg.content, showRaw]);
 
   useEffect(() => {
     if (!bodyRef.current || showRaw) return;

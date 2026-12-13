@@ -76,9 +76,34 @@ export class StorageDB {
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('chats', 'readwrite');
       const store = tx.objectStore('chats');
-      const req = store.put(withProjectId(chat));
-      req.onsuccess = () => resolve();
+      store.put(withProjectId(chat));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('saveChat transaction aborted'));
+    });
+  }
+
+  /**
+   * Atomically updates a persisted chat's title inside one readwrite transaction
+   * so background title generation never clobbers concurrent message/provider updates.
+   */
+  async updateChatTitle(id: string, newTitle: string): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      const tx = this.assertDb().transaction('chats', 'readwrite');
+      const store = tx.objectStore('chats');
+      const req = store.get(id);
+      let updated = false;
+      req.onsuccess = () => {
+        const existing = req.result as PersistedChat | undefined;
+        if (existing) {
+          store.put(withProjectId({ ...existing, title: newTitle }));
+          updated = true;
+        }
+      };
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(updated);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('updateChatTitle transaction aborted'));
     });
   }
 
@@ -100,9 +125,10 @@ export class StorageDB {
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('projects', 'readwrite');
       const store = tx.objectStore('projects');
-      const req = store.put(project);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.put(project);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('saveProject transaction aborted'));
     });
   }
 
@@ -124,9 +150,10 @@ export class StorageDB {
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('projects', 'readwrite');
       const store = tx.objectStore('projects');
-      const req = store.delete(id);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('deleteProject transaction aborted'));
     });
   }
 
@@ -134,9 +161,10 @@ export class StorageDB {
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('chats', 'readwrite');
       const store = tx.objectStore('chats');
-      const req = store.delete(id);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('deleteChat transaction aborted'));
     });
   }
 
@@ -144,9 +172,10 @@ export class StorageDB {
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('chats', 'readwrite');
       const store = tx.objectStore('chats');
-      const req = store.clear();
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('clearAll transaction aborted'));
     });
   }
 

@@ -1,21 +1,18 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
-  Search,
   ExternalLink,
-  ShieldCheck,
   AlertTriangle,
   Sparkles,
   PlusCircle,
-  FileCode,
   CheckCircle,
 } from 'lucide-react';
 import {
   KNOWLEDGE_BASE_ENTRIES,
   type KnowledgeBaseEntry,
 } from '../../domain/knowledge/KnowledgeBaseData';
-import { eventBus } from '../../core/bus/EventBus';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { useToast } from '../../lib/toast';
 import CustomSelect from '../common/CustomSelect';
 import styles from './KnowledgeBase.module.css';
@@ -111,22 +108,22 @@ export default function KnowledgeBase({ onSendToAI }: KnowledgeBaseProps) {
   }, [selectedEntryId, filteredEntries]);
 
   const handleFileFindingTemplate = (entry: KnowledgeBaseEntry) => {
-    eventBus.publish('finding:added', {
-      finding: {
-        id: `FIND-${entry.id}-${Date.now()}`,
-        title: `${entry.name} (${entry.id})`,
-        severity: entry.severity,
-        cweId: entry.id,
-        owaspCategory: entry.owaspCategory,
-        description: `${entry.summary}\n\nTechnical Mechanics:\n${entry.mechanics}`,
-        remediation: entry.defensiveControls.map((c) => `- ${c}`).join('\n'),
-        patchDiff: {
-          original: entry.codeSample.vulnerable,
-          patched: entry.codeSample.secure,
-        },
-        references: entry.references,
-        status: 'open',
+    workbenchBridge.addFinding({
+      id: `FIND-${entry.id}-${Date.now()}`,
+      title: `${entry.name} (${entry.id})`,
+      severity: entry.severity,
+      cweId: entry.id,
+      owaspCategory: entry.owaspCategory,
+      description: `${entry.summary}\n\nTechnical Mechanics:\n${entry.mechanics}`,
+      remediation: entry.defensiveControls.map((c) => `- ${c}`).join('\n'),
+      patchDiff: {
+        original: entry.codeSample.vulnerable,
+        patched: entry.codeSample.secure,
       },
+      references: entry.references,
+      status: 'open',
+      verificationStatus: 'ai_hypothesis',
+      sourceTool: 'knowledge_base',
     });
     toast('success', `Added '${entry.name}' vulnerability finding template to Report Studio!`);
   };

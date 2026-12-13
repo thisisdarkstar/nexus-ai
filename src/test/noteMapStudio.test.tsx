@@ -30,7 +30,7 @@ describe('NoteMapStudio floating access and persistence', () => {
     )) as HTMLTextAreaElement;
     fireEvent.change(noteArea, { target: { value: '# Persistent Field Note\n## IDOR Check' } });
 
-    // Switch to Mindmap tab, then back to Split — both must stay mounted with draft preserved
+    // Switch to Mindmap tab, then back to Split - both must stay mounted with draft preserved
     fireEvent.click(screen.getByRole('tab', { name: /Mindmap/i }));
     fireEvent.click(screen.getByRole('tab', { name: /Split/i }));
     expect(
@@ -42,7 +42,7 @@ describe('NoteMapStudio floating access and persistence', () => {
     expect(screen.getAllByText('Persistent Field Note').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('IDOR Check').length).toBeGreaterThanOrEqual(2);
 
-    // Close and reopen via floating trigger — edits & undoable mindmap remain preserved
+    // Close and reopen via floating trigger - edits & undoable mindmap remain preserved
     fireEvent.click(screen.getByRole('button', { name: /Close studio/i }));
     fireEvent.click(screen.getByRole('button', { name: /Open Notes & Mindmap/i }));
     expect(

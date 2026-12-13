@@ -1,6 +1,10 @@
-import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { eventBus } from '../../core/bus/EventBus';
-import { useState, useEffect } from 'react';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
+import { getVerificationMeta } from '../../lib/security/verificationStatus';
+import { useState, useEffect, useRef } from 'react';
 import {
   CheckSquare,
   Filter,
@@ -15,8 +19,38 @@ import {
 } from 'lucide-react';
 import ConfirmModal from '../ConfirmModal';
 import CustomSelect from '../common/CustomSelect';
-import type { SecurityChecklistItem } from '../../types';
+import type { SecurityChecklistItem, VAPTReport, VulnerabilityFinding } from '../../types';
 import styles from './ChecklistTracker.module.css';
+
+function matchFindingsForChecklistItem(
+  item: SecurityChecklistItem,
+  findings: VulnerabilityFinding[]
+): VulnerabilityFinding[] {
+  const code = item.code.toUpperCase();
+  const titleLower = item.title.toLowerCase();
+  return findings.filter((f) => {
+    const hay = `${f.title} ${f.owaspCategory || ''} ${f.cweId || ''} ${f.description}`.toLowerCase();
+    if (code.includes('AUTHZ-02') || code.includes('API1') || titleLower.includes('bola') || titleLower.includes('idor')) {
+      return /bola|idor|cwe-639|a01|broken object/.test(hay);
+    }
+    if (code.includes('INPV-05') || titleLower.includes('sql')) {
+      return /sql|cwe-89/.test(hay);
+    }
+    if (code.includes('INPV-07') || titleLower.includes('xss')) {
+      return /xss|cross-site scripting|cwe-79/.test(hay);
+    }
+    if (code.includes('INPV-11') || titleLower.includes('ssrf')) {
+      return /ssrf|server-side request|cwe-918/.test(hay);
+    }
+    if (code.includes('CRYP') || titleLower.includes('ssl') || titleLower.includes('hsts')) {
+      return /tls|ssl|hsts|cipher|cwe-327|a02/.test(hay);
+    }
+    if (code.includes('API2') || code.includes('API3') || code.includes('API4') || code.includes('API5')) {
+      return /api|rbac|auth|rate limit|cwe-285|cwe-306/.test(hay);
+    }
+    return false;
+  });
+}
 
 const SUITE_OPTIONS = [
   { value: 'core4', label: '🎯 Core 4 Essentials' },
@@ -236,11 +270,76 @@ export default function ChecklistTracker({ onSendToAI }: ChecklistTrackerProps) 
     onConfirm: () => {},
   });
 
+  const isChecklistHydratedRef = useRef(false);
+  const [linkedFindingsPool, setLinkedFindingsPool] = useState<VulnerabilityFinding[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadFindingsPool = async () => {
+      try {
+        const pid = getActiveProjectId();
+        const idbFindings = (await storageManager.getFindings(pid)) as unknown as VulnerabilityFinding[];
+        const rawReport = projectLocalStorage.getItem('nexus_security_report');
+        const localFindings: VulnerabilityFinding[] = rawReport
+          ? ((JSON.parse(rawReport) as Partial<VAPTReport>).findings || [])
+          : [];
+        if (!active) return;
+        const merged = new Map<string, VulnerabilityFinding>();
+        for (const f of idbFindings) merged.set(f.id, f);
+        for (const f of localFindings) merged.set(f.id, { ...merged.get(f.id), ...f });
+        setLinkedFindingsPool(Array.from(merged.values()));
+      } catch {
+        // ignore read error
+      }
+    };
+    void loadFindingsPool();
+    const u1 = eventBus.subscribe('finding:added', () => void loadFindingsPool());
+    const u2 = eventBus.subscribe('finding:updated', () => void loadFindingsPool());
+    const u3 = eventBus.subscribe('finding:deleted', () => void loadFindingsPool());
+    const u4 = eventBus.subscribe('engagement:imported', () => void loadFindingsPool());
+    return () => {
+      active = false;
+      u1();
+      u2();
+      u3();
+      u4();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const hydrateChecklists = async () => {
+      try {
+        const stored = await storageManager.getChecklists(getActiveProjectId());
+        if (!active) return;
+        const existingRaw = projectLocalStorage.getItem(CHECKLIST_STORAGE_KEY);
+        if (!existingRaw && stored && stored.length > 0) {
+          setItems(stored);
+        }
+      } catch {
+        // ignore IDB errors
+      } finally {
+        isChecklistHydratedRef.current = true;
+      }
+    };
+    void hydrateChecklists();
+    const unsubImport = eventBus.subscribe('engagement:imported', ({ projectId }) => {
+      if (projectId === getActiveProjectId()) void hydrateChecklists();
+    });
+    return () => {
+      active = false;
+      unsubImport();
+    };
+  }, []);
+
   useEffect(() => {
     try {
       projectLocalStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(items));
     } catch (e) {
       console.error('Failed to save checklist to localStorage:', e);
+    }
+    if (isChecklistHydratedRef.current) {
+      workbenchBridge.syncChecklistsToIndexedDB(items);
     }
   }, [items]);
 
@@ -331,6 +430,18 @@ export default function ChecklistTracker({ onSendToAI }: ChecklistTrackerProps) 
     if (filter === 'all') return true;
     return i.status === filter;
   });
+
+  useEffect(() => {
+    const nextPending = items.find((i) => i.status === 'fail' || i.status === 'untested');
+    securityFocusStore.setFocus({
+      tab: 'checklists',
+      itemId: nextPending?.code,
+      itemLabel: `OWASP Checklist (${testedCount}/${total})`,
+      summary: `Progress: ${progressPercent}% (${testedCount}/${total} tested, ${failCount} failed)\nNext Priority Check: ${
+        nextPending ? `[${nextPending.status.toUpperCase()}] ${nextPending.code} - ${nextPending.title}` : 'All checks complete'
+      }`,
+    });
+  }, [items, testedCount, total, progressPercent, failCount]);
 
   return (
     <div className={styles.checklistContainer}>
@@ -613,6 +724,42 @@ export default function ChecklistTracker({ onSendToAI }: ChecklistTrackerProps) 
                 <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '0.25rem', lineHeight: 1.4 }}>
                   {item.description}
                 </div>
+
+                {(() => {
+                  const matched = matchFindingsForChecklistItem(item, linkedFindingsPool);
+                  if (matched.length === 0) return null;
+                  return (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.45rem' }}>
+                      {matched.slice(0, 3).map((mf) => {
+                        const meta = getVerificationMeta(mf);
+                        return (
+                          <button
+                            key={mf.id}
+                            type="button"
+                            onClick={() => workbenchBridge.switchTab('reports')}
+                            title={`Open linked finding ${mf.id} (${meta.label}) in Report Studio`}
+                            style={{
+                              fontSize: '0.66rem',
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              border: `1px solid ${meta.border}`,
+                              background: meta.bg,
+                              color: meta.color,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.25rem',
+                            }}
+                          >
+                            <span>{mf.id}</span>
+                            <span>·</span>
+                            <span>{meta.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })

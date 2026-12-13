@@ -64,7 +64,7 @@ export default function MindmapCanvas({
   const [showInspector, setShowInspector] = useState(true);
   const [promotedNodeId, setPromotedNodeId] = useState<string | null>(null);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+  const [rawSelectedNodeId, setSelectedNodeId] = useState<string | null>(
     () => getRootNodeIds(mindmap.nodes)[0] ?? Object.keys(mindmap.nodes)[0] ?? null
   );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -129,12 +129,10 @@ export default function MindmapCanvas({
     [mindmap.nodes, visibleIds]
   );
 
-  // Keep selectedNodeId valid if nodes changed (e.g. switched document)
-  useEffect(() => {
-    if (selectedNodeId && mindmap.nodes[selectedNodeId]) return;
-    setSelectedNodeId(getRootNodeIds(mindmap.nodes)[0] ?? Object.keys(mindmap.nodes)[0] ?? null);
-  }, [mindmap.nodes, selectedNodeId]);
-
+  const selectedNodeId =
+    rawSelectedNodeId && mindmap.nodes[rawSelectedNodeId]
+      ? rawSelectedNodeId
+      : getRootNodeIds(mindmap.nodes)[0] ?? Object.keys(mindmap.nodes)[0] ?? null;
   const selectedNode = selectedNodeId ? mindmap.nodes[selectedNodeId] ?? null : null;
 
   const fitView = useCallback(() => {

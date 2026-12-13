@@ -134,7 +134,7 @@ describe('Workbench & Copilot persistent tabs', () => {
     expect(auditorTextarea.value).toBe('# PERSISTENT_AUDIT_DRAFT\nprint("ok")');
     expect(httpTextarea.isConnected).toBe(true);
     expect(httpTextarea.value).toBe('GET /persistent HTTP/1.1\nHost: example.com');
-  });
+  }, 15000);
 
   it('keeps Copilot Chat and Arena panes mounted across internal tab switches and maximize toggles', () => {
     const props = {

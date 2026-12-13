@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { eventBus } from './core/bus/EventBus';
 import { deleteEngagement } from './core/storage/ProjectCleanup';
 import {
@@ -90,11 +90,16 @@ function AppContent() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState('default');
-
-  // Every workbench module reads storage through this facade. It must be set
-  // before children render so a newly selected engagement sees its own data.
-  setActiveProjectId(currentProjectId);
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
+
+  const selectProject = useCallback((projectId: string) => {
+    setActiveProjectId(projectId);
+    setCurrentProjectId(projectId);
+  }, []);
+
+  useEffect(() => {
+    setActiveProjectId(currentProjectId);
+  }, [currentProjectId]);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
     state: 'checking',
     reason: null,
@@ -138,9 +143,9 @@ function AppContent() {
 
   // Mount Copilot lazily on first open and keep it mounted across close/reopen & split/fullscreen switches.
   const [hasMountedCopilot, setHasMountedCopilot] = useState<boolean>(copilotOpen);
-  useEffect(() => {
-    if (copilotOpen) setHasMountedCopilot(true);
-  }, [copilotOpen]);
+  if (copilotOpen && !hasMountedCopilot) {
+    setHasMountedCopilot(true);
+  }
 
   const [copilotWidthPct, setCopilotWidthPct] = useState<number>(() => {
     try {
@@ -208,6 +213,7 @@ function AppContent() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [artifactIngestOpen, setArtifactIngestOpen] = useState(false);
   const [pendingCopilotPrompt, setPendingCopilotPrompt] = useState<string | null>(null);
+  const [requestedCopilotTab, setRequestedCopilotTab] = useState<'chat' | 'arena' | 'vault' | 'presets' | 'telemetry' | null>(null);
   const [scopeCount, setScopeCount] = useState<number>(1);
   const [activeSecurityTab, setActiveSecurityTab] = useState<SecurityTab>(() => {
     try {
@@ -264,12 +270,19 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
-    refreshScopeCount();
+    const timer = setTimeout(() => {
+      void refreshScopeCount();
+    }, 0);
     window.addEventListener('storage', refreshScopeCount);
-    const unsubscribe = eventBus.subscribe('scope:added', refreshScopeCount);
+    const unsubAdded = eventBus.subscribe('scope:added', refreshScopeCount);
+    const unsubBridge = eventBus.subscribe('workbench:add-scope', refreshScopeCount);
+    const unsubImport = eventBus.subscribe('engagement:imported', refreshScopeCount);
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('storage', refreshScopeCount);
-      unsubscribe();
+      unsubAdded();
+      unsubBridge();
+      unsubImport();
     };
   }, [refreshScopeCount, activeSecurityTab, currentProjectId]);
 
@@ -277,6 +290,7 @@ function AppContent() {
   const [securityInitialDecoderInput, setSecurityInitialDecoderInput] = useState<string | undefined>(undefined);
 
   const voice = useVoice();
+  const { setPreferredVoice } = voice;
   const isMobile = useMediaQuery('(max-width: 768px)');
 
   useEffect(() => {
@@ -285,16 +299,25 @@ function AppContent() {
         setActiveSecurityTab(detail.tab);
       }
       if (detail?.code) {
-        setSecurityInitialCode(detail.code);
+        if (detail.tab === 'decoders') {
+          setSecurityInitialDecoderInput(detail.code);
+        } else {
+          setSecurityInitialCode(detail.code);
+        }
       }
       if (detail?.input) {
         setSecurityInitialDecoderInput(detail.input);
       }
     });
     const unsubscribeIngest = eventBus.subscribe('open-ingest', () => setArtifactIngestOpen(true));
+    const unsubscribeArena = eventBus.subscribe('open-arena', () => {
+      setRequestedCopilotTab('arena');
+      setCopilotOpen(true);
+    });
     return () => {
       unsubscribeSecurity();
       unsubscribeIngest();
+      unsubscribeArena();
     };
   }, []);
 
@@ -306,8 +329,8 @@ function AppContent() {
   };
 
   useEffect(() => {
-    voice.setPreferredVoice(settings.ttsVoice || '');
-  }, [settings.ttsVoice]);
+    setPreferredVoice(settings.ttsVoice || '');
+  }, [settings.ttsVoice, setPreferredVoice]);
 
   useEffect(() => {
     async function init() {
@@ -354,24 +377,45 @@ function AppContent() {
     executionPolicyGuard.updateConfig(settings.executionPolicy || DEFAULT_POLICY_CONFIG);
   }, [settings.executionPolicy]);
 
+  const {
+    provider: providerKind,
+    openaiBaseUrl,
+    openaiApiKey,
+    openaiModel,
+    endpoints,
+    activeEndpointId,
+  } = settings;
+
   useEffect(() => {
+    let active = true;
     async function checkProvider() {
       setProviderStatus({ state: 'checking', reason: null });
-      providerManager.updateOpenAISettings(settings);
-      providerManager.setProvider(settings.provider);
+      providerManager.updateOpenAISettings({
+        ...DEFAULT_SETTINGS,
+        provider: providerKind,
+        openaiBaseUrl,
+        openaiApiKey,
+        openaiModel,
+        endpoints,
+        activeEndpointId,
+      });
+      providerManager.setProvider(providerKind);
       const provider = providerManager.getProvider();
 
       if (!provider) {
-        setProviderStatus({ state: 'error', reason: 'Invalid Provider' });
-        toast('error', 'No AI provider configured');
+        if (active) {
+          setProviderStatus({ state: 'error', reason: 'Invalid Provider' });
+          toast('error', 'No AI provider configured');
+        }
         return;
       }
       const status = await provider.checkAvailability();
+      if (!active) return;
       if (status.available) {
         setProviderStatus({ state: 'ready', reason: null });
       } else {
         setProviderStatus({ state: 'error', reason: status.reason || null });
-        if (settings.provider === 'chrome') {
+        if (providerKind === 'chrome') {
           toast('warning', 'Chrome Built-in AI not detected. Switch to OpenAI/Ollama in Settings (⚙️) or enable Chrome flags.');
         } else {
           toast('error', `Provider unavailable: ${status.reason || 'unknown error'}`);
@@ -379,12 +423,26 @@ function AppContent() {
       }
 
       const models = await providerManager.fetchAvailableModels();
-      if (models && models.length > 0) {
+      if (active && models && models.length > 0) {
         setAvailableModels(models);
       }
     }
-    checkProvider();
-  }, [settings.provider, settings.openaiBaseUrl, settings.openaiApiKey, settings.openaiModel]);
+    const timer = setTimeout(() => {
+      void checkProvider();
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    providerKind,
+    openaiBaseUrl,
+    openaiApiKey,
+    openaiModel,
+    endpoints,
+    activeEndpointId,
+    toast,
+  ]);
 
   const saveSettings = (newSettings: Partial<Settings>) => {
     const updated = { ...settings, ...newSettings };
@@ -494,7 +552,7 @@ function AppContent() {
     const newProj: Project = { id: Date.now().toString(), name, createdAt: Date.now() };
     await db.saveProject(newProj);
     setProjects(await db.getProjects());
-    setCurrentProjectId(newProj.id);
+    selectProject(newProj.id);
     setCurrentChatId(null);
     toast('success', `Engagement "${name}" created`);
   };
@@ -508,7 +566,7 @@ function AppContent() {
       async () => {
         await deleteEngagement(currentProjectId);
         setProjects(await db.getProjects());
-        setCurrentProjectId('default');
+        selectProject('default');
         setCurrentChatId(null);
         await reloadChats();
         await refreshScopeCount();
@@ -533,12 +591,16 @@ function AppContent() {
     />
   );
 
+  const activeProjectName =
+    projects.find((p) => p.id === currentProjectId)?.name || 'Default Engagement';
+
   const copilotDrawer = (
     <CopilotDrawer
       currentChatId={currentChatId}
       setCurrentChatId={setCurrentChatId}
       chats={chats}
       currentProjectId={currentProjectId}
+      engagementName={activeProjectName}
       providerStatus={providerStatus}
       reloadChats={reloadChats}
       settings={settings}
@@ -560,6 +622,8 @@ function AppContent() {
       onDeleteChat={requestDeleteChat}
       pendingPrompt={pendingCopilotPrompt}
       onPendingPromptConsumed={() => setPendingCopilotPrompt(null)}
+      requestedTab={requestedCopilotTab}
+      onRequestedTabConsumed={() => setRequestedCopilotTab(null)}
       isMaximized={copilotMaximized}
       onToggleMaximize={() => setCopilotMaximized((prev) => !prev)}
       onSettingsChange={saveSettings}
@@ -573,7 +637,7 @@ function AppContent() {
         projects={projects}
         currentProjectId={currentProjectId}
         onSelectProject={(id) => {
-          setCurrentProjectId(id);
+          selectProject(id);
           setCurrentChatId(null);
         }}
         onCreateProject={handleCreateProject}
@@ -725,9 +789,12 @@ function AppContent() {
             onClose={() => setQuickHudOpen(false)}
             settings={settings}
             initialQuery={quickHudInitialQuery}
-            onOpenFullCopilotWithPrompt={(prompt) => {
+            onOpenFullCopilotWithPrompt={(prompt, initialResponse) => {
               setQuickHudOpen(false);
-              setPendingCopilotPrompt(prompt);
+              const handedOff = initialResponse?.trim()
+                ? `${prompt}\n\n[Quick HUD Initial Analysis]:\n${initialResponse.trim()}`
+                : prompt;
+              setPendingCopilotPrompt(handedOff);
               setCopilotOpen(true);
             }}
           />

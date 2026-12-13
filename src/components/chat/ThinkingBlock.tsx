@@ -23,16 +23,23 @@ export default memo(function ThinkingBlock({
 
   // If thinking becomes active during a new stream, expand automatically
   const [wasActive, setWasActive] = useState(isActive);
-  if (isActive && !wasActive) {
-    setIsExpanded(true);
-    setWasActive(true);
-  }
+  const [prevActive, setPrevActive] = useState(isActive);
 
-  const startRef = useRef<number>(startedAt ?? Date.now());
+  const [initialNow] = useState<number>(() => startedAt ?? Date.now());
+  const startRef = useRef<number>(initialNow);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(() =>
     startedAt ? Math.max(0, (Date.now() - startedAt) / 1000) : 0
   );
   const [capturedDuration, setCapturedDuration] = useState<string | undefined>(duration);
+
+  if (isActive && !prevActive) {
+    setPrevActive(true);
+    setWasActive(true);
+    setIsExpanded(true);
+  } else if (!isActive && prevActive) {
+    setPrevActive(false);
+    setCapturedDuration((prev) => prev ?? elapsedSeconds.toFixed(1));
+  }
 
   useEffect(() => {
     if (startedAt) {
@@ -41,14 +48,7 @@ export default memo(function ThinkingBlock({
   }, [startedAt]);
 
   useEffect(() => {
-    if (duration) {
-      setCapturedDuration(duration);
-    }
-  }, [duration]);
-
-  useEffect(() => {
     if (!isActive) {
-      setCapturedDuration((prev) => prev ?? ((Date.now() - startRef.current) / 1000).toFixed(1));
       return;
     }
 

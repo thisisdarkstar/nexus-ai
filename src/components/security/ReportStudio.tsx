@@ -1,36 +1,35 @@
-import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
 import { eventBus } from '../../core/bus/EventBus';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
-  FileText,
   Plus,
-  Trash2,
   Download,
   Copy,
   Check,
-  Calculator,
-  Printer,
   Sparkles,
-  ExternalLink,
   RotateCcw,
-  Eye,
-  Code,
-  GitBranch,
 } from 'lucide-react';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
-import { calculateCVSS31, DEFAULT_CVSS } from '../../lib/security/cvss';
+import { calculateCVSS, DEFAULT_CVSS } from '../../lib/security/cvss';
+import { securityFocusStore } from '../../lib/security/securityFocusStore';
+import { getVerificationMeta, resolveVerificationStatus } from '../../lib/security/verificationStatus';
 import {
   generateMarkdownReport,
   generateBugBountyMarkdown,
   generateHTMLReport,
   SAMPLE_VAPT_REPORT,
 } from '../../lib/security/reportGenerator';
-import { renderMarkdown } from '../../lib/markdown';
-import { evidenceVault } from '../../domain/evidence/EvidenceVault';
 import ConfirmModal from '../ConfirmModal';
 import CustomSelect from '../common/CustomSelect';
-import type { VAPTReport, VulnerabilityFinding, CVSSMetrics, VulnerabilitySeverity } from '../../types';
-import CvssCalculator from './CvssCalculator';
+import FindingDetailEditor from './FindingDetailEditor';
+import HtmlReportPreview from './HtmlReportPreview';
+import type {
+  VAPTReport,
+  VulnerabilityFinding,
+  CVSSMetrics,
+  VulnerabilitySeverity,
+} from '../../types';
 import ReportPreviewPane from './ReportPreviewPane';
 import styles from './ReportStudio.module.css';
 
@@ -54,25 +53,97 @@ const SEVERITY_LEVEL_OPTIONS: Array<{ value: VulnerabilitySeverity; label: strin
 const REPORT_STORAGE_KEY = 'nexus_security_report';
 
 interface ReportStudioProps {
+  initialCode?: string;
   onSendToAI?: (prompt: string) => void;
 }
 
-export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
+export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioProps) {
   const [report, setReport] = useState<VAPTReport>(() => {
     try {
       const saved = projectLocalStorage.getItem(REPORT_STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<VAPTReport>;
+        return {
+          ...SAMPLE_VAPT_REPORT,
+          ...parsed,
+          assessmentType: parsed.assessmentType || 'web',
+          findings: Array.isArray(parsed.findings) ? parsed.findings : [],
+        };
+      }
     } catch (e) {
       console.error('Failed to load report from localStorage:', e);
     }
     return SAMPLE_VAPT_REPORT;
   });
 
+  const [subTab, setSubTab] = useState<'editor' | 'markdown' | 'bug_bounty' | 'html'>('editor');
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(
+    report.findings[0]?.id || null
+  );
+  const [previewMode, setPreviewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [htmlTheme, setHtmlTheme] = useState<'dark' | 'light'>('dark');
+  const [copied, setCopied] = useState(false);
+
+  const isHydratedRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    const pid = getActiveProjectId();
+    const hydrateFromIDB = async () => {
+      try {
+        const [idbFindings, idbMeta] = await Promise.all([
+          storageManager.getFindings(pid),
+          storageManager.getReportMeta(pid),
+        ]);
+        if (!active) return;
+        if (idbFindings.length > 0 || idbMeta) {
+          setReport((prev) => {
+            const byId = new Map(prev.findings.map((f) => [f.id, f]));
+            for (const f of idbFindings as unknown as VulnerabilityFinding[]) {
+              byId.set(f.id, { ...byId.get(f.id), ...f });
+            }
+            return {
+              ...(idbMeta ? { ...prev, ...idbMeta } : prev),
+              findings: Array.from(byId.values()),
+            };
+          });
+        }
+      } catch {
+        // ignore IDB read failures cleanly
+      } finally {
+        isHydratedRef.current = true;
+      }
+    };
+    void hydrateFromIDB();
+
+    const unsubImport = eventBus.subscribe('engagement:imported', ({ projectId }) => {
+      if (projectId === getActiveProjectId()) {
+        void hydrateFromIDB();
+      }
+    });
+    const unsubUpdated = eventBus.subscribe('finding:updated', ({ findingId, patch }) => {
+      if (findingId === '*' || Object.keys(patch).length === 0) return;
+      setReport((prev) => ({
+        ...prev,
+        findings: prev.findings.map((f) => (f.id === findingId ? { ...f, ...patch } : f)),
+      }));
+    });
+
+    return () => {
+      active = false;
+      unsubImport();
+      unsubUpdated();
+    };
+  }, []);
+
   useEffect(() => {
     try {
       projectLocalStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
     } catch (e) {
       console.error('Failed to save report to localStorage:', e);
+    }
+    if (isHydratedRef.current) {
+      workbenchBridge.syncReportToIndexedDB(report);
     }
   }, [report]);
 
@@ -97,14 +168,6 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
       setSelectedFindingId(finding.id);
     });
   }, []);
-
-  const [subTab, setSubTab] = useState<'editor' | 'markdown' | 'bug_bounty' | 'html'>('editor');
-  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(
-    report.findings[0]?.id || null
-  );
-  const [previewMode, setPreviewMode] = useState<'rendered' | 'raw'>('rendered');
-  const [htmlTheme, setHtmlTheme] = useState<'dark' | 'light'>('dark');
-  const [copied, setCopied] = useState(false);
 
   const [modalConfig, setModalConfig] = useState<{
     isOpen: boolean;
@@ -142,6 +205,43 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
   );
 
   const selectedFinding = report.findings.find((f) => f.id === selectedFindingId);
+
+  const lastInitialCodeRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const trimmed = initialCode?.trim();
+    if (!trimmed || lastInitialCodeRef.current === trimmed) return;
+    lastInitialCodeRef.current = trimmed;
+    const draftId = `AI-DRAFT-${Date.now()}`;
+    const aiFinding: VulnerabilityFinding = {
+      id: draftId,
+      title: 'AI Copilot Finding Draft (Requires Verification)',
+      severity: 'medium',
+      description: trimmed,
+      remediation: 'Validate root cause independently and attach reproducible HTTP/code evidence before marking verified.',
+      status: 'open',
+      verificationStatus: 'ai_hypothesis',
+      sourceTool: 'AI Copilot Draft',
+    };
+    setReport((prev) => ({
+      ...prev,
+      findings: [aiFinding, ...prev.findings],
+      updatedAt: Date.now(),
+    }));
+    setSelectedFindingId(draftId);
+  }, [initialCode]);
+
+  useEffect(() => {
+    if (!selectedFinding) return;
+    const epistemic = resolveVerificationStatus(selectedFinding);
+    securityFocusStore.setFocus({
+      tab: 'reports',
+      itemId: selectedFinding.id,
+      itemLabel: `${selectedFinding.id} (${epistemic})`,
+      summary: `Selected Finding: [${selectedFinding.severity.toUpperCase()}] [${epistemic.toUpperCase()}] ${selectedFinding.title}\nEndpoint: ${
+        selectedFinding.targetEndpoint || selectedFinding.file || 'N/A'
+      }\nCWE: ${selectedFinding.cweId || 'N/A'} | Evidence Hashes: ${selectedFinding.evidenceHashes?.length || 0}`,
+    });
+  }, [selectedFinding]);
 
   const handleUpdateFinding = (findingId: string, updates: Partial<VulnerabilityFinding>) => {
     setReport((prev) => ({
@@ -190,7 +290,7 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
   };
 
   const handleCvssMetricChange = (metric: keyof CVSSMetrics, val: string) => {
-    const updated = calculateCVSS31({
+    const updated = calculateCVSS({
       ...activeCvss,
       [metric]: val,
     } as Omit<CVSSMetrics, 'score' | 'severity' | 'vectorString'>);
@@ -300,7 +400,7 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
             onClick={() =>
               handleDownload(
                 subTab === 'html' ? htmlContent : markdownContent,
-                `${report.title.toLowerCase().replace(/\\s+/g, '_')}.${subTab === 'html' ? 'html' : 'md'}`,
+                `${(report.title || 'security_report').toLowerCase().replace(/\s+/g, '_')}.${subTab === 'html' ? 'html' : 'md'}`,
                 subTab === 'html' ? 'text/html' : 'text/markdown'
               )
             }
@@ -361,276 +461,57 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
           <div className={styles.findingsContainer}>
             {/* Finding Selector Sidebar */}
             <div className={styles.findingSidebar}>
-              {report.findings.map((f) => (
-                <div
-                  key={f.id}
-                  onClick={() => {
-                    setSelectedFindingId(f.id);
-                    if (f.cvss) setActiveCvss(f.cvss);
-                  }}
-                  className={`${styles.findingItem} ${selectedFindingId === f.id ? styles.findingItemActive : ''} ${styles[f.severity] || ''}`}
-                >
-                  <div className={styles.findingTop}>
-                    <span className={`${styles.severityBadge} ${styles[f.severity]}`}>
-                      {f.severity}
+              {report.findings.map((f) => {
+                const epistemicMeta = getVerificationMeta(f);
+                return (
+                  <div
+                    key={f.id}
+                    onClick={() => {
+                      setSelectedFindingId(f.id);
+                      if (f.cvss) setActiveCvss(f.cvss);
+                    }}
+                    className={`${styles.findingItem} ${selectedFindingId === f.id ? styles.findingItemActive : ''} ${styles[f.severity] || ''}`}
+                  >
+                    <div className={styles.findingTop}>
+                      <span className={`${styles.severityBadge} ${styles[f.severity]}`}>
+                        {f.severity}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '0.62rem',
+                          fontWeight: 600,
+                          color: epistemicMeta.color,
+                          background: epistemicMeta.bg,
+                          border: `1px solid ${epistemicMeta.border}`,
+                          borderRadius: '4px',
+                          padding: '1px 5px',
+                        }}
+                      >
+                        {epistemicMeta.shortLabel}
+                      </span>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{f.id}</span>
+                    </div>
+                    <span className={styles.findingTitleText}>
+                      {f.title}
                     </span>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{f.id}</span>
                   </div>
-                  <span className={styles.findingTitleText}>
-                    {f.title}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Selected Finding Detail Form */}
             {selectedFinding && (
-              <div className={styles.findingDetailForm}>
-                <div
-                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}
-                >
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <span className={`${styles.severityBadge} ${styles[selectedFinding.severity]}`}>
-                      {selectedFinding.severity}
-                    </span>
-                    <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>
-                      {selectedFinding.id}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                    <button
-                      className={styles.btn}
-                      onClick={() => {
-                        workbenchBridge.addNodeToMindmap({
-                          text: selectedFinding.title,
-                          tag: selectedFinding.severity.toUpperCase(),
-                          notes: [
-                            selectedFinding.targetEndpoint ? `Target: ${selectedFinding.targetEndpoint}` : '',
-                            selectedFinding.description,
-                          ]
-                            .filter(Boolean)
-                            .join('\n\n'),
-                          accent:
-                            selectedFinding.severity === 'critical' || selectedFinding.severity === 'high'
-                              ? 'rose'
-                              : selectedFinding.severity === 'medium'
-                              ? 'amber'
-                              : 'sky',
-                        });
-                        workbenchBridge.openNoteMap({ mode: 'mindmap' });
-                      }}
-                      title="Send this finding to Notes & Attack Mindmap"
-                    >
-                      <GitBranch size={13} /> + Mindmap
-                    </button>
-                    <button
-                      className={styles.btn}
-                      onClick={() => setIsCvssOpen(!isCvssOpen)}
-                      title="Calculate CVSS v3.1 score"
-                    >
-                      <Calculator size={13} /> CVSS ({selectedFinding.cvss?.score || 'N/A'})
-                    </button>
-                    <button
-                      className={styles.btn}
-                      style={{ color: '#ef4444' }}
-                      onClick={() => handleDeleteFinding(selectedFinding.id, selectedFinding.title)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* CVSS Modal Accordion */}
-                {isCvssOpen && (
-                  <CvssCalculator
-                    metrics={activeCvss}
-                    onMetricChange={handleCvssMetricChange}
-                    onApply={handleApplyCvss}
-                  />
-                )}
-
-                {/* Finding Title: Full width */}
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Finding Title</label>
-                  <input
-                    className={styles.input}
-                    value={selectedFinding.title}
-                    placeholder="e.g. Broken Object-Level Authorization (BOLA/IDOR) in Transaction Details API"
-                    onChange={(e) =>
-                      handleUpdateFinding(selectedFinding.id, { title: e.target.value })
-                    }
-                  />
-                </div>
-
-                {/* Severity, CWE & Target Endpoint Row */}
-                <div className={styles.metaRow}>
-                  <div className={styles.formGroup} style={{ flex: '1 1 150px' }}>
-                    <label className={styles.label}>Severity Level</label>
-                    <CustomSelect<VulnerabilitySeverity>
-                      value={selectedFinding.severity}
-                      onChange={(val) =>
-                        handleUpdateFinding(selectedFinding.id, { severity: val })
-                      }
-                      options={SEVERITY_LEVEL_OPTIONS}
-                    />
-                  </div>
-                  <div className={styles.formGroup} style={{ flex: '1 1 120px' }}>
-                    <label className={styles.label}>CWE Identifier</label>
-                    <input
-                      className={styles.input}
-                      value={selectedFinding.cweId || ''}
-                      placeholder="e.g. CWE-639"
-                      onChange={(e) =>
-                        handleUpdateFinding(selectedFinding.id, { cweId: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className={styles.formGroup} style={{ flex: '2 1 240px' }}>
-                    <label className={styles.label}>Target Endpoint / Asset</label>
-                    <input
-                      className={styles.input}
-                      value={selectedFinding.targetEndpoint || ''}
-                      placeholder="e.g. GET /api/v2/transactions/{id}"
-                      onChange={(e) =>
-                        handleUpdateFinding(selectedFinding.id, { targetEndpoint: e.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Vulnerability Description & Impact</label>
-                  <textarea
-                    className={styles.textarea}
-                    value={selectedFinding.description}
-                    onChange={(e) =>
-                      handleUpdateFinding(selectedFinding.id, { description: e.target.value })
-                    }
-                  />
-                </div>
-
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Remediation Guidance</label>
-                  <textarea
-                    className={styles.textarea}
-                    value={selectedFinding.remediation}
-                    onChange={(e) =>
-                      handleUpdateFinding(selectedFinding.id, { remediation: e.target.value })
-                    }
-                  />
-                </div>
-
-                {/* Remediation Patch Diff */}
-                <div className={styles.formGroup}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-                    <label className={styles.label} style={{ margin: 0 }}>Remediation Patch Diff (Suggested Fix)</label>
-                    {!selectedFinding.patchDiff && (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                        onClick={() =>
-                          handleUpdateFinding(selectedFinding.id, {
-                            patchDiff: {
-                              original: '// Vulnerable code example',
-                              patched: '// Secure remediated code example',
-                            },
-                          })
-                        }
-                      >
-                        + Add Code Diff
-                      </button>
-                    )}
-                  </div>
-
-                  {selectedFinding.patchDiff && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
-                      <div>
-                        <span style={{ fontSize: '0.72rem', color: '#ef4444', fontWeight: 600 }}>Original (Insecure)</span>
-                        <textarea
-                          className={styles.textarea}
-                          style={{ height: '90px', fontFamily: 'monospace', fontSize: '0.78rem' }}
-                          value={selectedFinding.patchDiff.original}
-                          onChange={(e) =>
-                            handleUpdateFinding(selectedFinding.id, {
-                              patchDiff: {
-                                ...selectedFinding.patchDiff!,
-                                original: e.target.value,
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                      <div>
-                        <span style={{ fontSize: '0.72rem', color: '#10b981', fontWeight: 600 }}>Patched (Remediated)</span>
-                        <textarea
-                          className={styles.textarea}
-                          style={{ height: '90px', fontFamily: 'monospace', fontSize: '0.78rem' }}
-                          value={selectedFinding.patchDiff.patched}
-                          onChange={(e) =>
-                            handleUpdateFinding(selectedFinding.id, {
-                              patchDiff: {
-                                ...selectedFinding.patchDiff!,
-                                patched: e.target.value,
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Evidence Integrity Hashes (SHA-256) */}
-                <div className={styles.formGroup}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-                    <label className={styles.label} style={{ margin: 0 }}>Cryptographic Evidence Hashes (SHA-256)</label>
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                      onClick={async () => {
-                        const snippet = prompt('Paste evidence snippet (HTTP trace, log, or code) to compute SHA-256:');
-                        if (snippet) {
-                          const hash = await evidenceVault.computeSha256(snippet);
-                          const existing = selectedFinding.evidenceHashes || [];
-                          if (!existing.includes(hash)) {
-                            handleUpdateFinding(selectedFinding.id, {
-                              evidenceHashes: [...existing, hash],
-                            });
-                          }
-                        }
-                      }}
-                    >
-                      + Hash & Attach Evidence
-                    </button>
-                  </div>
-                  {selectedFinding.evidenceHashes && selectedFinding.evidenceHashes.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-                      {selectedFinding.evidenceHashes.map((h, i) => (
-                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255,255,255,0.03)', padding: '0.3rem 0.6rem', borderRadius: '4px', fontSize: '0.76rem', fontFamily: 'monospace' }}>
-                          <span style={{ color: '#10b981' }}>{h}</span>
-                          <button
-                            type="button"
-                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: 0 }}
-                            onClick={() => {
-                              handleUpdateFinding(selectedFinding.id, {
-                                evidenceHashes: selectedFinding.evidenceHashes?.filter((_, idx) => idx !== i),
-                              });
-                            }}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted, #94a3b8)' }}>
-                      No cryptographic evidence hashes attached yet.
-                    </div>
-                  )}
-                </div>
-              </div>
+              <FindingDetailEditor
+                finding={selectedFinding}
+                severityOptions={SEVERITY_LEVEL_OPTIONS}
+                isCvssOpen={isCvssOpen}
+                onToggleCvss={() => setIsCvssOpen((prev) => !prev)}
+                activeCvss={activeCvss}
+                onCvssMetricChange={handleCvssMetricChange}
+                onApplyCvss={handleApplyCvss}
+                onUpdateFinding={handleUpdateFinding}
+                onDeleteFinding={handleDeleteFinding}
+              />
             )}
           </div>
         </>
@@ -667,86 +548,13 @@ export default function ReportStudio({ onSendToAI }: ReportStudioProps) {
       )}
 
       {subTab === 'html' && (
-        <div className={styles.iframeContainer}>
-          <div className={styles.copyRow}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <FileText size={14} color="#10b981" />
-              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                Executive VAPT Audit Report
-              </span>
-              <span style={{ fontSize: '0.74rem', color: 'var(--text-muted, #94a3b8)' }}>
-                (Self-contained HTML • Ready for A4 Print & PDF)
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div className={styles.viewToggle} role="group" aria-label="HTML Report Theme">
-                <button
-                  type="button"
-                  className={`${styles.toggleBtn} ${htmlTheme === 'dark' ? styles.toggleBtnActive : ''}`}
-                  onClick={() => setHtmlTheme('dark')}
-                  title="Obsidian Dark PDF"
-                >
-                  Dark PDF
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.toggleBtn} ${htmlTheme === 'light' ? styles.toggleBtnActive : ''}`}
-                  onClick={() => setHtmlTheme('light')}
-                  title="Light Paper PDF"
-                >
-                  Light
-                </button>
-              </div>
-              <button
-                className={styles.btn}
-                onClick={() => {
-                  const win = window.open('', '_blank');
-                  if (win) {
-                    win.document.write(htmlContent);
-                    win.document.close();
-                  }
-                }}
-                title="Open in a dedicated browser window"
-              >
-                <ExternalLink size={12} /> Open Fullpage
-              </button>
-              <button
-                className={styles.btn}
-                onClick={() =>
-                  handleDownload(
-                    htmlContent,
-                    `${report.title.toLowerCase().replace(/\s+/g, '_')}.html`,
-                    'text/html'
-                  )
-                }
-                title="Download HTML file"
-              >
-                <Download size={12} /> Download HTML
-              </button>
-              <button
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                onClick={() => {
-                  const win = window.open('', '_blank');
-                  if (win) {
-                    win.document.write(htmlContent);
-                    win.document.close();
-                    win.focus();
-                    setTimeout(() => win.print(), 350);
-                  }
-                }}
-                title="Print or Save to PDF via system print dialog"
-              >
-                <Printer size={13} /> Print / Save PDF
-              </button>
-            </div>
-          </div>
-          <iframe
-            srcDoc={htmlContent}
-            className={styles.reportIframe}
-            style={{ background: htmlTheme === 'light' ? '#ffffff' : '#020617' }}
-            title="HTML Report Preview"
-          />
-        </div>
+        <HtmlReportPreview
+          htmlTheme={htmlTheme}
+          onHtmlThemeChange={setHtmlTheme}
+          htmlContent={htmlContent}
+          reportTitle={report.title}
+          onDownload={handleDownload}
+        />
       )}
 
       {modalConfig.isOpen && (

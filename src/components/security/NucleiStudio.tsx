@@ -8,8 +8,10 @@ import {
   Download,
   Sparkles,
   Layers,
-  RefreshCw,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
+import { buildNucleiTemplateYaml, validateNucleiYaml } from '../../lib/security/nucleiBuilder';
 import CustomSelect from '../common/CustomSelect';
 import styles from './NucleiStudio.module.css';
 
@@ -57,7 +59,7 @@ function loadNucleiPreset(): NucleiPreset {
 
 export default function NucleiStudio({ onSendToAI }: NucleiStudioProps) {
   // A preset may be published before this lazily mounted module exists, so read the persisted copy on mount.
-  const preset = useMemo(loadNucleiPreset, []);
+  const preset = useMemo(() => loadNucleiPreset(), []);
   const [templateId, setTemplateId] = useState(preset.templateId || 'custom-auth-bypass-check');
   const [name, setName] = useState(preset.name || 'Unauthorized Administrative Endpoint Exposure');
   const [author, setAuthor] = useState('nexus-security');
@@ -78,6 +80,8 @@ export default function NucleiStudio({ onSendToAI }: NucleiStudioProps) {
     preset.matcherWords || '"admin_dashboard", "database_host", "private_key"'
   );
   const [matcherCondition, setMatcherCondition] = useState<'and' | 'or'>('or');
+  const [extractorRegex, setExtractorRegex] = useState('');
+  const [extractorPart, setExtractorPart] = useState<'body' | 'header'>('body');
 
   const [copied, setCopied] = useState(false);
 
@@ -94,76 +98,45 @@ export default function NucleiStudio({ onSendToAI }: NucleiStudioProps) {
     });
   }, []);
 
-  const yamlContent = useMemo(() => {
-    const wordsList = matcherWords
-      .split(',')
-      .map((w) => w.trim().replace(/^["']|["']$/g, ''))
-      .filter(Boolean);
+  const yamlContent = useMemo(
+    () =>
+      buildNucleiTemplateYaml({
+        templateId,
+        name,
+        author,
+        severity,
+        description,
+        tags,
+        method,
+        path,
+        headers,
+        body,
+        matcherStatus,
+        matcherWords,
+        matcherCondition,
+        extractorRegex,
+        extractorPart,
+      }),
+    [
+      templateId,
+      name,
+      author,
+      severity,
+      description,
+      tags,
+      method,
+      path,
+      headers,
+      body,
+      matcherStatus,
+      matcherWords,
+      matcherCondition,
+      extractorRegex,
+      extractorPart,
+    ]
+  );
 
-    const headersList = headers
-      .split('\n')
-      .map((h) => h.trim())
-      .filter(Boolean);
-
-    let y = `id: ${templateId}
-
-info:
-  name: ${name}
-  author: ${author}
-  severity: ${severity}
-  description: ${description}
-  tags: ${tags}
-
-http:
-  - raw:
-      - |
-        ${method} ${path.replace('{{BaseURL}}', '')} HTTP/1.1
-        Host: {{Hostname}}
-`;
-
-    headersList.forEach((h) => {
-      y += `        ${h}\n`;
-    });
-
-    if (body.trim()) {
-      y += `\n        ${body}\n`;
-    }
-
-    y += `
-    matchers-condition: ${matcherCondition}
-    matchers:
-      - type: status
-        status:
-          - ${matcherStatus}
-`;
-
-    if (wordsList.length > 0) {
-      y += `
-      - type: word
-        words:
-`;
-      wordsList.forEach((w) => {
-        y += `          - "${w}"\n`;
-      });
-      y += `        part: body\n`;
-    }
-
-    return y;
-  }, [
-    templateId,
-    name,
-    author,
-    severity,
-    tags,
-    description,
-    method,
-    path,
-    headers,
-    body,
-    matcherStatus,
-    matcherWords,
-    matcherCondition,
-  ]);
+  const yamlValidation = useMemo(() => validateNucleiYaml(yamlContent), [yamlContent]);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(yamlContent);
@@ -284,12 +257,71 @@ Please review and enhance this template:
           </div>
 
           <div className={styles.formGroup}>
-            <label className={styles.label}>Match Words (comma separated)</label>
-            <input
+            <label className={styles.label}>Request Headers (one Key: Value per line)</label>
+            <textarea
               className={styles.input}
-              value={matcherWords}
-              onChange={(e) => setMatcherWords(e.target.value)}
+              rows={2}
+              value={headers}
+              onChange={(e) => setHeaders(e.target.value)}
             />
+          </div>
+
+          {(method === 'POST' || method === 'PUT' || method === 'PATCH') && (
+            <div className={styles.formGroup}>
+              <label className={styles.label}>Request Body</label>
+              <textarea
+                className={styles.input}
+                rows={2}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder='{"token":"example"}'
+              />
+            </div>
+          )}
+
+          <div className={styles.twoCol}>
+            <div className={styles.formGroup}>
+              <label className={styles.label}>Match Words (comma separated)</label>
+              <input
+                className={styles.input}
+                value={matcherWords}
+                onChange={(e) => setMatcherWords(e.target.value)}
+              />
+            </div>
+            <div className={styles.formGroup}>
+              <label className={styles.label}>Matcher Condition</label>
+              <CustomSelect
+                value={matcherCondition}
+                onChange={(v) => setMatcherCondition(v === 'and' ? 'and' : 'or')}
+                options={[
+                  { value: 'or', label: 'OR (Any matcher)' },
+                  { value: 'and', label: 'AND (All matchers)' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className={styles.twoCol}>
+            <div className={styles.formGroup}>
+              <label className={styles.label}>Regex Extractor (optional)</label>
+              <input
+                className={styles.input}
+                value={extractorRegex}
+                onChange={(e) => setExtractorRegex(e.target.value)}
+                placeholder="token=([a-zA-Z0-9._-]+)"
+              />
+            </div>
+            <div className={styles.formGroup}>
+              <label className={styles.label}>Extractor Part</label>
+              <CustomSelect
+                value={extractorPart}
+                onChange={(v) => setExtractorPart(v === 'header' ? 'header' : 'body')}
+                options={[
+                  { value: 'body', label: 'Response Body' },
+                  { value: 'header', label: 'Response Headers' },
+                ]}
+              />
+            </div>
           </div>
         </div>
 
@@ -298,13 +330,34 @@ Please review and enhance this template:
           <div className={styles.paneHeader}>
             <span className={styles.paneTitle}>
               <Layers size={14} color="#10b981" /> Live Nuclei YAML
+              <span
+                style={{
+                  marginLeft: '0.45rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.2rem',
+                  fontSize: '0.68rem',
+                  padding: '0.1rem 0.45rem',
+                  borderRadius: '999px',
+                  background: yamlValidation.valid ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.16)',
+                  color: yamlValidation.valid ? '#34d399' : '#f87171',
+                }}
+                title={yamlValidation.error || 'Validated with js-yaml AST parser'}
+              >
+                {yamlValidation.valid ? <ShieldCheck size={11} /> : <AlertTriangle size={11} />}
+                {yamlValidation.valid ? 'Valid YAML AST' : 'Invalid YAML'}
+              </span>
             </span>
             <div style={{ display: 'flex', gap: '0.3rem' }}>
               <button className={styles.btn} onClick={handleCopy}>
                 {copied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
               </button>
-              <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleDownload}>
+              <button
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                onClick={handleDownload}
+                disabled={!yamlValidation.valid}
+              >
                 <Download size={12} /> Download .yaml
               </button>
             </div>

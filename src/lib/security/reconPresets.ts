@@ -182,7 +182,27 @@ export const SAMPLE_BOUNTY_ASSETS: ReconAsset[] = [
   },
 ];
 
-export function buildReconPipelines(cleanDomain: string): ReconPipelineStep[] {
+/**
+ * Strips protocol, ports, path fragments, whitespace, and POSIX/PowerShell metacharacters
+ * from target domain strings before interpolating them into offline CLI command snippets.
+ */
+export function sanitizeCliDomain(domain: string): string {
+  const host = domain
+    .toLowerCase()
+    .trim()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split('?')[0]
+    .split('#')[0]
+    .split(':')[0]
+    .replace(/[^a-z0-9.-]/g, '')
+    .replace(/^\.+|\.+$/g, '')
+    .replace(/\.{2,}/g, '.');
+  return host || 'target.example';
+}
+
+export function buildReconPipelines(rawDomain: string): ReconPipelineStep[] {
+  const cleanDomain = sanitizeCliDomain(rawDomain);
   return [
     {
       id: 'subdomain_passive',
@@ -223,7 +243,8 @@ export function buildReconPipelines(cleanDomain: string): ReconPipelineStep[] {
   ];
 }
 
-export function buildGoogleDorks(cleanDomain: string): ReconDork[] {
+export function buildGoogleDorks(rawDomain: string): ReconDork[] {
+  const cleanDomain = sanitizeCliDomain(rawDomain);
   return [
     {
       id: 'dork_env',
@@ -258,7 +279,8 @@ export function buildGoogleDorks(cleanDomain: string): ReconDork[] {
   ];
 }
 
-export function buildGithubDorks(cleanDomain: string): ReconDork[] {
+export function buildGithubDorks(rawDomain: string): ReconDork[] {
+  const cleanDomain = sanitizeCliDomain(rawDomain);
   return [
     {
       id: 'gh_pw',
@@ -283,7 +305,8 @@ export function buildGithubDorks(cleanDomain: string): ReconDork[] {
   ];
 }
 
-export function buildCloudBuckets(cleanDomain: string): CloudBucketCandidate[] {
+export function buildCloudBuckets(rawDomain: string): CloudBucketCandidate[] {
+  const cleanDomain = sanitizeCliDomain(rawDomain);
   return [
     {
       id: 's3_std',

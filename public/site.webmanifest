@@ -1,5 +1,5 @@
 {
-  "name": "Nexus AI — Security Workbench",
+  "name": "Nexus AI - Security Workbench",
   "short_name": "Nexus AI",
   "description": "Local-first AI security engineering, recon, HTTP replay, and VAPT reporting workbench.",
   "start_url": "/",

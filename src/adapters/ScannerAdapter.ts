@@ -1,5 +1,6 @@
 import type { GraphNode, GraphEdge } from '../domain/graph/types';
-import type { VulnerabilityFinding, ScopeItem } from '../types';
+import type { StorageHttpExchange } from '../core/storage/schema';
+import type { VulnerabilityFinding, ScopeItem, ReconAsset } from '../types';
 
 export interface ScanParseContext {
   projectId: string;
@@ -10,12 +11,27 @@ export interface ParsedScanOutput {
   nodes: GraphNode[];
   edges: GraphEdge[];
   findings: VulnerabilityFinding[];
+  scopeItems?: ScopeItem[];
+  reconAssets?: ReconAsset[];
+  rawRequests?: string[];
+  httpExchanges?: StorageHttpExchange[];
 }
 
 export interface ScannerAdapter {
   id: string;
   name: string;
-  format: 'nuclei_jsonl' | 'semgrep_sarif' | 'reconftw_dir' | 'zap_json' | 'generic';
+  format:
+    | 'nuclei_jsonl'
+    | 'semgrep_sarif'
+    | 'gitleaks_json'
+    | 'har_1_2'
+    | 'nmap_xml'
+    | 'httpx_jsonl'
+    | 'openapi'
+    | 'subfinder_txt'
+    | 'reconftw_dir'
+    | 'zap_json'
+    | 'generic';
   canParse(content: string, filename?: string): boolean;
   parse(content: string, context: ScanParseContext): Promise<ParsedScanOutput>;
 }
@@ -59,4 +75,3 @@ export class ScannerAdapterRegistry {
 }
 
 export const scannerAdapterRegistry = ScannerAdapterRegistry.getInstance();
-

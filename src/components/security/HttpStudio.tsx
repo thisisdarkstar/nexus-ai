@@ -1,30 +1,31 @@
 import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
+import type { StorageHttpExchange } from '../../core/storage/schema';
 import { eventBus } from '../../core/bus/EventBus';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { redactSensitiveContextText, securityFocusStore } from '../../lib/security/securityFocusStore';
+import { exportExchangesToHar, parseHarToExchanges } from '../../services/traffic/HarService';
 import { useState, useMemo, useEffect } from 'react';
 import {
   Play,
   Sparkles,
-  Copy,
   Check,
   RefreshCw,
-  Code2,
   Bug,
-  ShieldAlert,
-  ShieldCheck,
-  Globe,
-  Layers,
   FileCode,
-  Zap,
-  GitCompare,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
+import HttpRightPane from './HttpRightPane';
 import { replayService } from '../../services/ReplayService';
+import { runnerClient } from '../../services/companion/RunnerClient';
 import type { HttpMethod, ExecutionRequest } from '../../core/policy/ExecutionPolicyGuard';
 import {
   analyzeHttpSecurity,
   computeResponseDiff,
   generateHttpCodeSnippets,
   parseRawHttpRequest,
+  updateRawHttpHeader,
+  updateRawHttpQueryParam,
   type HttpResponseState,
 } from '../../lib/security/httpHelpers';
 import styles from './HttpStudio.module.css';
@@ -98,6 +99,11 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
     return PRESET_REQUESTS.auth_login;
   });
 
+  const [leftTab, setLeftTab] = useState<'raw' | 'headers' | 'params' | 'body' | 'cookies'>('raw');
+  const [rightTab, setRightTab] = useState<'response' | 'history' | 'code' | 'security' | 'fuzz'>('response');
+  const [responseView, setResponseView] = useState<'body' | 'headers' | 'diff'>('body');
+  const [historyEntries, setHistoryEntries] = useState<StorageHttpExchange[]>([]);
+
   useEffect(() => {
     try {
       projectLocalStorage.setItem(HTTP_REQUEST_STORAGE_KEY, rawText);
@@ -107,17 +113,27 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
   }, [rawText]);
 
   useEffect(() => {
-    return eventBus.subscribe('workbench:load-http', ({ rawHttp }) => {
+    const loadHistory = async () => {
+      try {
+        const list = await storageManager.getHttpHistory(getActiveProjectId());
+        setHistoryEntries(list);
+      } catch {
+        // ignore IDB read failure
+      }
+    };
+    void loadHistory();
+    const unsubImport = eventBus.subscribe('engagement:imported', () => void loadHistory());
+    const unsubHttp = eventBus.subscribe('workbench:load-http', ({ rawHttp }) => {
       if (rawHttp) {
         setRawText(rawHttp);
         setLeftTab('raw');
       }
     });
+    return () => {
+      unsubImport();
+      unsubHttp();
+    };
   }, []);
-
-  const [leftTab, setLeftTab] = useState<'raw' | 'headers' | 'params' | 'body' | 'cookies'>('raw');
-  const [rightTab, setRightTab] = useState<'response' | 'code' | 'security' | 'fuzz'>('response');
-  const [responseView, setResponseView] = useState<'body' | 'headers' | 'diff'>('body');
   const [codeLang, setCodeLang] = useState<'curl' | 'python' | 'javascript' | 'go' | 'powershell'>('curl');
   const [copied, setCopied] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -128,43 +144,24 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
     code?: string;
     reason?: string;
     responseHash?: string;
+    viaCompanionRunner?: boolean;
+    relayAuthError?: boolean;
   } | null>(null);
   const [baselineResponse, setBaselineResponse] = useState<HttpResponseState | null>(null);
 
   // Parse Raw HTTP Request
   const parsed = useMemo(() => parseRawHttpRequest(rawText), [rawText]);
+  const targetHost = useMemo(() => {
+    try {
+      return new URL(parsed.fullUrl).hostname;
+    } catch {
+      return parsed.host.split(':')[0] || '';
+    }
+  }, [parsed.fullUrl, parsed.host]);
 
-  // Live Response Simulation / Real Replayer
-  const [response, setResponse] = useState<HttpResponseState>({
-    status: 200,
-    statusText: 'OK',
-    timeMs: 42,
-    sizeBytes: 1048,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      server: 'nginx/1.24.0',
-      date: new Date().toUTCString(),
-      'x-powered-by': 'Express',
-      'access-control-allow-origin': '*',
-    },
-    body: JSON.stringify(
-      {
-        success: true,
-        message: 'Request processed successfully by endpoint',
-        target: parsed.fullUrl,
-        timestamp: Date.now(),
-        authenticated: true,
-        user: {
-          id: 'USR-89410',
-          role: 'administrator',
-          email: 'admin@target-system.com',
-          permissions: ['read:all', 'write:all', 'admin:system'],
-        },
-      },
-      null,
-      2
-    ),
-  });
+  // Real HTTP Response captured from ReplayService (null until an authorized request is executed)
+  const [response, setResponse] = useState<HttpResponseState | null>(null);
+  const [findingFiled, setFindingFiled] = useState(false);
 
   const handleSendRequest = async () => {
     setIsSending(true);
@@ -218,7 +215,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
                 dispatchRes.validation.rejectionCode === 'MUTATION_UNAPPROVED'
                   ? 'Mutating HTTP method detected (POST/PUT/DELETE). Check "Authorize Mutating" in the top bar to explicitly confirm authorization.'
                   : dispatchRes.validation.rejectionCode === 'OUT_OF_SCOPE'
-                  ? 'Target is outside the current authorized engagement scope. Add the domain/IP in the Scope Manager tab.'
+                  ? 'Target is outside the current authorized engagement scope. Click "Authorize <host> in Scope" above or add it in the Scope Manager tab.'
                   : dispatchRes.validation.rejectionCode === 'BLOCKED_HOST'
                   ? 'Target is a loopback, RFC1918 internal IP, or cloud metadata endpoint (169.254.169.254). Direct dispatch is blocked for safety.'
                   : dispatchRes.validation.rejectionCode === 'RATE_LIMITED'
@@ -233,10 +230,17 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
         });
       } else {
         // Request passed defensive policy guard
+        const isRelayAuthError =
+          !dispatchRes.success &&
+          !dispatchRes.viaCompanionRunner &&
+          Boolean(dispatchRes.error && /bearer token|401/i.test(dispatchRes.error));
+
         setBaselineResponse(response);
         setPolicyStatus({
           allowed: true,
           responseHash: dispatchRes.responseHash,
+          viaCompanionRunner: dispatchRes.viaCompanionRunner,
+          relayAuthError: isRelayAuthError,
         });
 
         if (dispatchRes.success) {
@@ -247,6 +251,64 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
             sizeBytes: (dispatchRes.body || '').length,
             headers: dispatchRes.headers || {},
             body: dispatchRes.body || '',
+          });
+
+          const pid = getActiveProjectId();
+          const newExchange: StorageHttpExchange = {
+            id: `http-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId: pid,
+            method: parsed.method,
+            url: parsed.fullUrl,
+            requestRaw: rawText,
+            status: dispatchRes.status || 200,
+            responseHeaders: dispatchRes.headers || {},
+            responseBody: (dispatchRes.body || '').slice(0, 262144),
+            responseHash: dispatchRes.responseHash,
+            timingMs: dispatchRes.timingMs,
+            timestamp: Date.now(),
+          };
+          setHistoryEntries((prev) => [newExchange, ...prev].slice(0, 100));
+          void storageManager.saveHttpExchanges([newExchange]).catch(() => {});
+        } else if (dispatchRes.viaCompanionRunner) {
+          setResponse({
+            status: 0,
+            statusText: 'Companion Relay Error',
+            timeMs: dispatchRes.timingMs || 0,
+            sizeBytes: 0,
+            headers: {
+              'x-companion-runner': 'active',
+            },
+            body: JSON.stringify(
+              {
+                error: 'Companion Runner failed to reach upstream target.',
+                target: parsed.fullUrl,
+                method: parsed.method,
+                reason: dispatchRes.error || 'Upstream connection error.',
+              },
+              null,
+              2
+            ),
+          });
+        } else if (isRelayAuthError) {
+          setResponse({
+            status: 0,
+            statusText: 'Companion Auth Rejected (HTTP 401)',
+            timeMs: dispatchRes.timingMs || 0,
+            sizeBytes: 0,
+            headers: {
+              'x-companion-runner': 'auth-rejected',
+            },
+            body: JSON.stringify(
+              {
+                error: 'Companion Runner rejected Bearer token.',
+                target: parsed.fullUrl,
+                method: parsed.method,
+                reason: dispatchRes.error,
+                solution: 'Paste the current startup Bearer Token from nexus-runner in the bar above and click Connect & Retry Replay.',
+              },
+              null,
+              2
+            ),
           });
         } else {
           setResponse({
@@ -264,9 +326,9 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
                 method: parsed.method,
                 reason: dispatchRes.error || 'Standard web browsers restrict unauthorized cross-origin HTTP tampering.',
                 solutions: [
-                  'Click "Code" tab -> Copy as cURL or Python script for raw terminal execution.',
+                  'Run the local Nexus Companion Runner (cd companion/nexus-runner && node server.mjs) and connect above for full non-CORS Burp-style Repeater replay.',
+                  'Click "Code Exporters" tab -> Copy as cURL or Python script for raw terminal execution.',
                   'Use the Python Sandbox tab to run custom request scripts via WebAssembly.',
-                  'Run a local CORS proxy companion during engagements (e.g. npx local-cors-proxy --proxyUrl ' + (parsed.fullUrl.split('/')[0] + '//' + parsed.fullUrl.split('/')[2]) + ')',
                 ],
               },
               null,
@@ -281,15 +343,98 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
     }
   };
 
+  const handleAuthorizeTargetHost = async (host: string) => {
+    const cleanHost = host.trim();
+    if (!cleanHost) return;
+    const isIp = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(cleanHost) || cleanHost.includes(':');
+    await workbenchBridge.addScopeItems(
+      [
+        {
+          id: '',
+          target: cleanHost,
+          type: isIp ? 'ip_range' : 'domain',
+          inScope: true,
+          status: 'in_progress',
+          notes: 'Authorized manually from HTTP Studio Repeater',
+        },
+      ],
+      getActiveProjectId()
+    );
+    await handleSendRequest();
+  };
+
+  const handleConnectCompanionRelay = async (baseUrl: string, token: string) => {
+    runnerClient.setConfig({ baseUrl, token });
+    await handleSendRequest();
+  };
+
   // Code Exporters
   const codeSnippets = useMemo(() => generateHttpCodeSnippets(parsed), [parsed]);
 
   // Security Analysis Checks
   const securityAnalysis = useMemo(() => analyzeHttpSecurity(parsed), [parsed]);
 
+  const handleFileFinding = () => {
+    const warnings = securityAnalysis.filter((a) => a.type !== 'pass');
+    const summaryWarnings = warnings.map((w) => `- [${w.type.toUpperCase()}] ${w.title}: ${w.desc}`).join('\n');
+    const severity = warnings.some((w) => w.type === 'fail')
+      ? 'high'
+      : warnings.length > 0
+      ? 'medium'
+      : 'info';
+
+    const pocSteps = [
+      `Target Request: ${parsed.method} ${parsed.fullUrl}`,
+      response
+        ? `Observed Response: HTTP ${response.status} ${response.statusText} (${response.sizeBytes} bytes, ${response.timeMs} ms)`
+        : 'Response not yet replayed; filed from static HTTP request inspection.',
+    ];
+
+    workbenchBridge.addFinding({
+      id: `HTTP-${Date.now()}`,
+      title: `HTTP Security Observation: ${parsed.method} ${parsed.path.split('?')[0] || '/'}`,
+      severity,
+      cweId: warnings.some((w) => w.title.toLowerCase().includes('ssrf')) ? 'CWE-918' : 'CWE-200',
+      owaspCategory: 'A01:2021-Broken Access Control',
+      targetEndpoint: parsed.fullUrl,
+      description: `Request analyzed in HTTP Studio (${parsed.method} ${parsed.fullUrl}).\n\nAutomated Pre-Checks:\n${
+        summaryWarnings || 'Manual review triggered by tester.'
+      }`,
+      remediation:
+        'Validate object-level authorization, enforce strict schema validation on query/body parameters, and verify response security headers (CSP, HSTS, X-Content-Type-Options).',
+      pocSteps,
+      evidenceHashes: policyStatus?.responseHash ? [policyStatus.responseHash] : undefined,
+      verificationStatus: policyStatus?.responseHash ? 'verified' : 'candidate',
+      sourceTool: 'HTTP Studio',
+      status: 'open',
+    });
+    setFindingFiled(true);
+    setTimeout(() => setFindingFiled(false), 2500);
+  };
+
+  useEffect(() => {
+    const redactedReq = redactSensitiveContextText(rawText).slice(0, 650);
+    const respLine = response
+      ? `\nLatest Response: HTTP ${response.status} ${response.statusText} (${response.sizeBytes} B, ${response.timeMs} ms)${
+          policyStatus?.responseHash ? ` | SHA-256:${policyStatus.responseHash.slice(0, 12)}` : ''
+        }`
+      : '\nLatest Response: Not yet executed';
+    const warnLine = securityAnalysis
+      .filter((s) => s.type !== 'pass')
+      .map((s) => `[${s.type.toUpperCase()}] ${s.title}`)
+      .slice(0, 4)
+      .join('; ');
+    securityFocusStore.setFocus({
+      tab: 'http_studio',
+      itemId: parsed.fullUrl,
+      itemLabel: `${parsed.method} ${parsed.path.split('?')[0] || '/'}`,
+      summary: `Request:\n${redactedReq}${respLine}${warnLine ? `\nHeuristic Checks: ${warnLine}` : ''}`,
+    });
+  }, [rawText, parsed, response, policyStatus, securityAnalysis]);
+
   const diffLines = useMemo(
-    () => computeResponseDiff(baselineResponse?.body, response.body),
-    [baselineResponse, response.body]
+    () => computeResponseDiff(baselineResponse?.body, response?.body ?? ''),
+    [baselineResponse, response?.body]
   );
 
   const handleCopy = (text: string) => {
@@ -390,6 +535,15 @@ Please assess:
         <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAuditRequest}>
           <Sparkles size={13} /> AI Security Audit
         </button>
+
+        <button
+          className={styles.btn}
+          onClick={handleFileFinding}
+          title="File this request/response as a tracked finding in Report Studio & Dashboard"
+        >
+          {findingFiled ? <Check size={13} color="#10b981" /> : <Bug size={13} />}
+          {findingFiled ? 'Filed to Report' : 'File Finding'}
+        </button>
       </div>
 
       {/* Main Dual-Pane Layout */}
@@ -463,14 +617,45 @@ Please assess:
                   <thead>
                     <tr>
                       <th style={{ width: '40%' }}>Header Name</th>
-                      <th>Header Value</th>
+                      <th>Header Value (Live Sync)</th>
                     </tr>
                   </thead>
                   <tbody>
                     {parsed.headers.map((h, i) => (
                       <tr key={i}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{h.key}</td>
-                        <td>{h.value}</td>
+                        <td>
+                          <input
+                            aria-label={`Header name ${i + 1}`}
+                            value={h.key}
+                            onChange={(e) => setRawText(updateRawHttpHeader(rawText, i, e.target.value, h.value))}
+                            style={{
+                              width: '100%',
+                              background: 'transparent',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                              borderRadius: '4px',
+                              padding: '2px 6px',
+                              color: '#38bdf8',
+                              fontWeight: 600,
+                              fontSize: '0.76rem',
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            aria-label={`Header value ${h.key}`}
+                            value={h.value}
+                            onChange={(e) => setRawText(updateRawHttpHeader(rawText, i, h.key, e.target.value))}
+                            style={{
+                              width: '100%',
+                              background: 'transparent',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                              borderRadius: '4px',
+                              padding: '2px 6px',
+                              color: '#e2e8f0',
+                              fontSize: '0.76rem',
+                            }}
+                          />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -484,7 +669,7 @@ Please assess:
                   <thead>
                     <tr>
                       <th style={{ width: '40%' }}>Parameter Name</th>
-                      <th>Value</th>
+                      <th>Value (Live Sync)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -497,8 +682,43 @@ Please assess:
                     ) : (
                       parsed.queryParams.map((p, i) => (
                         <tr key={i}>
-                          <td style={{ fontWeight: 600, color: '#10b981' }}>{p.key}</td>
-                          <td>{p.value}</td>
+                          <td>
+                            <input
+                              aria-label={`Param name ${i + 1}`}
+                              value={p.key}
+                              onChange={(e) =>
+                                setRawText(updateRawHttpQueryParam(rawText, i, e.target.value, p.value))
+                              }
+                              style={{
+                                width: '100%',
+                                background: 'transparent',
+                                border: '1px solid rgba(255,255,255,0.08)',
+                                borderRadius: '4px',
+                                padding: '2px 6px',
+                                color: '#10b981',
+                                fontWeight: 600,
+                                fontSize: '0.76rem',
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`Param value ${p.key}`}
+                              value={p.value}
+                              onChange={(e) =>
+                                setRawText(updateRawHttpQueryParam(rawText, i, p.key, e.target.value))
+                              }
+                              style={{
+                                width: '100%',
+                                background: 'transparent',
+                                border: '1px solid rgba(255,255,255,0.08)',
+                                borderRadius: '4px',
+                                padding: '2px 6px',
+                                color: '#e2e8f0',
+                                fontSize: '0.76rem',
+                              }}
+                            />
+                          </td>
                         </tr>
                       ))
                     )}
@@ -562,266 +782,72 @@ Please assess:
           </div>
         </div>
 
-        {/* Right: Response / Code / Security / Fuzz */}
-        <div className={styles.pane}>
-          <div className={styles.paneHeader}>
-            <div className={styles.subTabs}>
-              <button
-                className={`${styles.subTabBtn} ${rightTab === 'response' ? styles.active : ''}`}
-                onClick={() => setRightTab('response')}
-              >
-                <Zap size={12} /> Live Response
-              </button>
-              <button
-                className={`${styles.subTabBtn} ${rightTab === 'code' ? styles.active : ''}`}
-                onClick={() => setRightTab('code')}
-              >
-                <Code2 size={12} /> Code Exporters
-              </button>
-              <button
-                className={`${styles.subTabBtn} ${rightTab === 'security' ? styles.active : ''}`}
-                onClick={() => setRightTab('security')}
-              >
-                <ShieldAlert size={12} /> Security Checks ({securityAnalysis.length})
-              </button>
-              <button
-                className={`${styles.subTabBtn} ${rightTab === 'fuzz' ? styles.active : ''}`}
-                onClick={() => setRightTab('fuzz')}
-              >
-                <Bug size={12} /> Fuzz Matrix
-              </button>
-            </div>
-
-            <button
-              className={styles.btn}
-              onClick={() => {
-                const textToCopy =
-                  rightTab === 'response'
-                    ? response.body
-                    : rightTab === 'code'
-                    ? codeSnippets[codeLang]
-                    : rawText;
-                handleCopy(textToCopy);
-              }}
-            >
-              {copied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-
-          <div className={styles.paneBody}>
-            {/* Live Response Tab */}
-            {rightTab === 'response' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', height: '100%' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                  <span
-                    className={`${styles.statusBadge} ${
-                      response.status >= 200 && response.status < 300
-                        ? styles.status2xx
-                        : response.status >= 300 && response.status < 400
-                        ? styles.status3xx
-                        : response.status >= 400 && response.status < 500
-                        ? styles.status4xx
-                        : styles.status5xx
-                    }`}
-                  >
-                    {response.status} {response.statusText}
-                  </span>
-                  <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
-                    ⏱️ {response.timeMs} ms
-                  </span>
-                  <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
-                    📦 {response.sizeBytes} B
-                  </span>
-
-                  {policyStatus && (
-                    policyStatus.allowed ? (
-                      <span className={styles.policyBadgeAllowed} title="Scope and defensive policy verified">
-                        <ShieldCheck size={12} /> Policy: Approved
-                      </span>
-                    ) : (
-                      <span className={styles.policyBadgeBlocked} title={policyStatus.reason}>
-                        <ShieldAlert size={12} /> Guard Blocked: [{policyStatus.code}]
-                      </span>
-                    )
-                  )}
-
-                  {policyStatus?.responseHash && (
-                    <span
-                      className={styles.hashBadge}
-                      title={`SHA-256 Fingerprint: ${policyStatus.responseHash}`}
-                    >
-                      🔐 {policyStatus.responseHash.substring(0, 10)}…
-                    </span>
-                  )}
-                </div>
-
-                <div className={styles.subTabs} style={{ alignSelf: 'flex-start' }}>
-                  <button
-                    className={`${styles.subTabBtn} ${responseView === 'body' ? styles.active : ''}`}
-                    onClick={() => setResponseView('body')}
-                  >
-                    Body
-                  </button>
-                  <button
-                    className={`${styles.subTabBtn} ${responseView === 'headers' ? styles.active : ''}`}
-                    onClick={() => setResponseView('headers')}
-                  >
-                    Headers ({Object.keys(response.headers).length})
-                  </button>
-                  {baselineResponse && (
-                    <button
-                      className={`${styles.subTabBtn} ${responseView === 'diff' ? styles.active : ''}`}
-                      onClick={() => setResponseView('diff')}
-                    >
-                      <GitCompare size={11} style={{ marginRight: '3px' }} /> Diff vs Previous
-                    </button>
-                  )}
-                </div>
-
-                {responseView === 'body' && (
-                  <pre className={styles.codeBox}>{response.body}</pre>
-                )}
-
-                {responseView === 'headers' && (
-                  <div className={styles.tableWrapper}>
-                    <table className={styles.table}>
-                      <thead>
-                        <tr>
-                          <th style={{ width: '35%' }}>Response Header</th>
-                          <th>Value</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.entries(response.headers).length === 0 ? (
-                          <tr>
-                            <td colSpan={2} style={{ color: '#64748b', textAlign: 'center', padding: '1rem' }}>
-                              No response headers available
-                            </td>
-                          </tr>
-                        ) : (
-                          Object.entries(response.headers).map(([k, v], i) => (
-                            <tr key={i}>
-                              <td style={{ fontWeight: 600, color: '#38bdf8' }}>{k}</td>
-                              <td>{v}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {responseView === 'diff' && baselineResponse && (
-                  <div className={styles.diffContainer}>
-                    {diffLines.length === 0 ? (
-                      <span style={{ color: '#94a3b8' }}>Responses are identical.</span>
-                    ) : (
-                      diffLines.map((d, i) => (
-                        <div
-                          key={i}
-                          className={
-                            d.type === 'add'
-                              ? styles.diffLineAdded
-                              : d.type === 'rem'
-                              ? styles.diffLineRemoved
-                              : styles.diffLineUnchanged
-                          }
-                        >
-                          {d.type === 'add' ? '+ ' : d.type === 'rem' ? '- ' : '  '}
-                          {d.line}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Code Exporter Tab */}
-            {rightTab === 'code' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', height: '100%' }}>
-                <div className={styles.subTabs} style={{ alignSelf: 'flex-start' }}>
-                  {(['curl', 'python', 'javascript', 'go', 'powershell'] as const).map((lang) => (
-                    <button
-                      key={lang}
-                      className={`${styles.subTabBtn} ${codeLang === lang ? styles.active : ''}`}
-                      onClick={() => setCodeLang(lang)}
-                    >
-                      {lang === 'javascript' ? 'Fetch (JS)' : lang.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-
-                <pre className={styles.codeBox}>{codeSnippets[codeLang]}</pre>
-              </div>
-            )}
-
-            {/* Security Analysis Tab */}
-            {rightTab === 'security' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {securityAnalysis.map((item, i) => (
-                  <div key={i} className={`${styles.securityCard} ${styles[item.type]}`}>
-                    {item.type === 'pass' ? (
-                      <ShieldCheck size={16} color="#10b981" style={{ flexShrink: 0, marginTop: '2px' }} />
-                    ) : item.type === 'warn' ? (
-                      <ShieldAlert size={16} color="#f59e0b" style={{ flexShrink: 0, marginTop: '2px' }} />
-                    ) : (
-                      <ShieldAlert size={16} color="#ef4444" style={{ flexShrink: 0, marginTop: '2px' }} />
-                    )}
-                    <div>
-                      <div style={{ fontWeight: 700, color: '#f8fafc', marginBottom: '2px' }}>
-                        {item.title}
-                      </div>
-                      <div style={{ color: '#94a3b8', lineHeight: 1.4 }}>{item.desc}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Fuzz Matrix Tab */}
-            {rightTab === 'fuzz' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                <div className={styles.fuzzCard}>
-                  <div className={styles.fuzzHeader}>
-                    <span style={{ color: '#f87171' }}>🔴 SQL Injection Payloads</span>
-                  </div>
-                  {["' OR '1'='1' -- -", "admin' --", "1' UNION SELECT null,version(),user()--"].map((p, i) => (
-                    <div key={i} className={styles.fuzzItem}>
-                      <code>{p}</code>
-                      <button className={styles.btn} onClick={() => handleCopy(p)}>Copy</button>
-                    </div>
-                  ))}
-                </div>
-
-                <div className={styles.fuzzCard}>
-                  <div className={styles.fuzzHeader}>
-                    <span style={{ color: '#fbbf24' }}>🟠 SSRF & Cloud Metadata</span>
-                  </div>
-                  {["http://169.254.169.254/latest/meta-data/", "http://2852039166/", "http://0xa9.0xfe.0xa9.0xfe/"].map((p, i) => (
-                    <div key={i} className={styles.fuzzItem}>
-                      <code>{p}</code>
-                      <button className={styles.btn} onClick={() => handleCopy(p)}>Copy</button>
-                    </div>
-                  ))}
-                </div>
-
-                <div className={styles.fuzzCard}>
-                  <div className={styles.fuzzHeader}>
-                    <span style={{ color: '#60a5fa' }}>🟡 Cross-Site Scripting (XSS)</span>
-                  </div>
-                  {['"><script>alert(origin)</script>', '"><img src=x onerror=alert(1)>', 'javascript:alert(document.cookie)'].map((p, i) => (
-                    <div key={i} className={styles.fuzzItem}>
-                      <code>{p}</code>
-                      <button className={styles.btn} onClick={() => handleCopy(p)}>Copy</button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <HttpRightPane
+          rightTab={rightTab}
+          setRightTab={setRightTab}
+          historyEntries={historyEntries}
+          onImportHarText={async (content) => {
+            try {
+              const pid = getActiveProjectId();
+              const imported = parseHarToExchanges(content, pid, { maskCredentials: true });
+              if (imported.exchanges.length > 0) {
+                await storageManager.saveHttpExchanges(imported.exchanges);
+                setHistoryEntries((prev) => [...imported.exchanges, ...prev]);
+                setRawText(imported.exchanges[0].requestRaw);
+              }
+              return { importedCount: imported.exchanges.length };
+            } catch (err) {
+              const message = err instanceof Error ? err.message : 'Invalid HAR 1.2 JSON';
+              console.error('HAR import error:', err);
+              return { importedCount: 0, error: `HAR import failed: ${message}` };
+            }
+          }}
+          onExportHar={() => {
+            const harContent = exportExchangesToHar(historyEntries, { redactSecrets: true });
+            const blob = new Blob([harContent], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `nexus_traffic_${Date.now()}.har`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+          }}
+          onSelectHistoryEntry={(entry) => {
+            setRawText(entry.requestRaw);
+            if (entry.responseBody !== undefined || entry.status) {
+              setBaselineResponse(response);
+              setResponse({
+                status: entry.status || 0,
+                statusText: entry.status ? 'Recorded' : 'Imported',
+                timeMs: entry.timingMs || 0,
+                sizeBytes: (entry.responseBody || '').length,
+                headers: entry.responseHeaders || {},
+                body: entry.responseBody || '',
+              });
+              setRightTab('response');
+            }
+          }}
+          response={response}
+          baselineResponse={baselineResponse}
+          responseView={responseView}
+          setResponseView={setResponseView}
+          policyStatus={policyStatus}
+          targetHost={targetHost}
+          isSending={isSending}
+          defaultRunnerUrl={runnerClient.getConfig().baseUrl}
+          onAuthorizeTargetHost={handleAuthorizeTargetHost}
+          onConnectCompanionRelay={handleConnectCompanionRelay}
+          diffLines={diffLines}
+          codeLang={codeLang}
+          setCodeLang={setCodeLang}
+          codeSnippets={codeSnippets}
+          securityAnalysis={securityAnalysis}
+          copied={copied}
+          onCopy={handleCopy}
+          rawText={rawText}
+        />
       </div>
     </div>
   );

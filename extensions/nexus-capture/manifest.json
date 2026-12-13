@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Nexus Capture - Authenticated HAR Exporter",
+  "version": "1.0.2",
+  "description": "Captures live authenticated HTTP exchanges in an authorized browser session and exports HAR 1.2 JSON for Nexus AI HTTP Studio.",
+  "permissions": [
+    "webRequest",
+    "activeTab",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "nexus-capture@nexus-ai.local",
+      "strict_min_version": "121.0"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "Nexus Capture"
+  }
+}

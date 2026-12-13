@@ -37,7 +37,6 @@ export default function VoiceOverlay({
 
   useEffect(() => {
     if (!isActive || type !== 'stt') {
-      setBars([]);
       return;
     }
     const generate = () => {
@@ -48,9 +47,12 @@ export default function VoiceOverlay({
         }))
       );
     };
-    generate();
+    const initTimer = setTimeout(generate, 0);
     const id = setInterval(generate, 150);
-    return () => clearInterval(id);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(id);
+    };
   }, [isActive, type]);
 
   useEffect(() => {
