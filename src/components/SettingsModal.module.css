@@ -497,6 +497,7 @@
 .endpointLeft {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex: 1;
   min-width: 0;
@@ -536,6 +537,9 @@
   padding: 2px 8px;
   border-radius: 10px;
   font-weight: 500;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .statusOnline {

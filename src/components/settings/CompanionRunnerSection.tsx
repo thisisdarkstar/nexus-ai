@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Server, Wifi, ShieldCheck } from 'lucide-react';
 import { isLoopbackRunnerUrl, runnerClient } from '../../services/companion/RunnerClient';
 import { useToast } from '../../lib/toast';
@@ -23,6 +23,26 @@ export default function CompanionRunnerSection() {
       return true;
     }
   });
+
+  useEffect(() => {
+    let active = true;
+    void runnerClient.ensureAutoConfigured().then(async (paired) => {
+      if (!active || !paired) return;
+      const cfg = runnerClient.getConfig();
+      const health = await runnerClient.checkHealth(1000);
+      if (!active) return;
+      setRunnerUrl(cfg.baseUrl);
+      setRunnerToken(cfg.token);
+      if (health.available) {
+        setRunnerStatus(
+          `Auto-Connected (v${health.version || '1.1.0'} • ${health.allowedBinaries?.length || 0} bins)`
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSaveRunner = async () => {
     if (!isLoopbackRunnerUrl(runnerUrl)) {

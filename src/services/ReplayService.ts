@@ -141,18 +141,31 @@ export class ReplayService {
       };
     }
 
-    // 3. Route through desktop Burp-style Companion Runner HTTP relay when configured
+    // 3. Auto-connect local Vite dev companion if available, then route via desktop HTTP relay
+    await runnerClient.ensureAutoConfigured();
     let companionOfflineNote = '';
     if (runnerClient.isConfigured()) {
+      const dispatchViaRelay = () =>
+        runnerClient.dispatchHttpReplay({
+          url: request.url,
+          method: request.method,
+          headers: request.headers,
+          body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? request.body : undefined,
+          timeoutMs,
+          allowLocalhostFixtures: executionPolicyGuard.getConfig().allowLocalhostFixtures,
+        });
+
       const relayStart = performance.now();
-      const relay = await runnerClient.dispatchHttpReplay({
-        url: request.url,
-        method: request.method,
-        headers: request.headers,
-        body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? request.body : undefined,
-        timeoutMs,
-        allowLocalhostFixtures: executionPolicyGuard.getConfig().allowLocalhostFixtures,
-      });
+      let relay = await dispatchViaRelay();
+
+      // If Vite dev restarted in the background and rotated ephemeral port/token, re-pair once cleanly
+      if (
+        (relay.status === 'requires_local_runner' ||
+          (relay.status === 'blocked' && relay.httpStatus === 401)) &&
+        (await runnerClient.ensureAutoConfigured({ refreshIfOffline: true }))
+      ) {
+        relay = await dispatchViaRelay();
+      }
 
       const timingMs = relay.timingMs ?? Math.round(performance.now() - relayStart);
 

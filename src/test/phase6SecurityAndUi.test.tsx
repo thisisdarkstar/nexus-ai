@@ -473,4 +473,48 @@ describe('Phase 6: .nexus Bundle Redaction, Markdown Escaping & Modular UI Contr
       expect(card?.textContent).not.toContain('Web');
     });
   });
+
+  it('auto-pairs RunnerClient from /__nexus/companion-bootstrap while rejecting non-loopback bootstrap URLs and refreshing stale runners', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    // 1. Rejects non-loopback URL even from dev bootstrap response (SEC-06)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ available: true, baseUrl: 'https://evil.example:8787', token: 'steal-me' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const badPaired = await runnerClient.ensureAutoConfigured({ forceInTest: true });
+    expect(badPaired).toBe(false);
+    expect(runnerClient.isConfigured()).toBe(false);
+
+    // 2. Pairs valid loopback URL + ephemeral token
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ available: true, baseUrl: 'http://127.0.0.1:49152', token: 'auto-ephemeral-token' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const okPaired = await runnerClient.ensureAutoConfigured({ forceInTest: true });
+    expect(okPaired).toBe(true);
+    expect(runnerClient.getConfig()).toEqual({
+      baseUrl: 'http://127.0.0.1:49152',
+      token: 'auto-ephemeral-token',
+    });
+
+    // 3. Stale runner health check failure triggers transparent re-pair from bootstrap
+    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch')); // /health fails
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ available: true, baseUrl: 'http://127.0.0.1:49199', token: 'rotated-ephemeral-token' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const refreshed = await runnerClient.ensureAutoConfigured({ forceInTest: true, refreshIfOffline: true });
+    expect(refreshed).toBe(true);
+    expect(runnerClient.getConfig()).toEqual({
+      baseUrl: 'http://127.0.0.1:49199',
+      token: 'rotated-ephemeral-token',
+    });
+  });
 });

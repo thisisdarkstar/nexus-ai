@@ -122,6 +122,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
       }
     };
     void loadHistory();
+    void runnerClient.ensureAutoConfigured();
     const unsubImport = eventBus.subscribe('engagement:imported', () => void loadHistory());
     const unsubHttp = eventBus.subscribe('workbench:load-http', ({ rawHttp }) => {
       if (rawHttp) {
@@ -326,7 +327,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
                 method: parsed.method,
                 reason: dispatchRes.error || 'Standard web browsers restrict unauthorized cross-origin HTTP tampering.',
                 solutions: [
-                  'Run the local Nexus Companion Runner (cd companion/nexus-runner && node server.mjs) and connect above for full non-CORS Burp-style Repeater replay.',
+                  'Run Nexus AI via npm run dev (auto-connects Companion Runner) or run "node companion/nexus-runner/server.mjs" manually and connect above.',
                   'Click "Code Exporters" tab -> Copy as cURL or Python script for raw terminal execution.',
                   'Use the Python Sandbox tab to run custom request scripts via WebAssembly.',
                 ],

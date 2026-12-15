@@ -20,6 +20,368 @@ export interface OllamaModelDetails {
   capabilities?: string[];
 }
 
+export interface EndpointProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  models: AvailableModel[];
+  resolvedBaseUrl: string;
+  autoStarted?: boolean;
+  httpStatus?: number;
+  reason?: string;
+}
+
+/**
+ * Normalizes an OpenAI-compatible or Ollama base URL cleanly (trims whitespace, trailing slashes,
+ * and accidental `/models` or `/chat/completions` suffixes).
+ */
+export function normalizeOpenAIBaseUrl(rawUrl: string): string {
+  return String(rawUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/(models|chat\/completions)$/i, '');
+}
+
+/**
+ * Builds Authorization headers only when a non-empty key is configured (skipping the dummy
+ * `'sk-local'` placeholder on loopback hosts so browsers don't force extra CORS preflight headers).
+ */
+export function buildEndpointAuthHeaders(baseUrl: string, apiKey?: string): Record<string, string> {
+  const trimmed = String(apiKey || '').trim();
+  if (!trimmed) return {};
+  if (trimmed === 'sk-local' && classifyEndpointLocality(baseUrl) === 'local') {
+    return {};
+  }
+  return { Authorization: `Bearer ${trimmed}` };
+}
+
+function buildProbeCandidateBaseUrls(rawBaseUrl: string): string[] {
+  const norm = normalizeOpenAIBaseUrl(rawBaseUrl);
+  if (!norm) return [];
+
+  const seeds: string[] = [norm];
+  if (!norm.endsWith('/v1') && !/\/api$/i.test(norm)) {
+    seeds.push(`${norm}/v1`);
+  }
+
+  // On Windows, `localhost` often resolves to `::1` while Ollama listens only on `127.0.0.1`
+  const candidates: string[] = [...seeds];
+  if (classifyEndpointLocality(norm) === 'local') {
+    for (const seed of seeds) {
+      try {
+        const u = new URL(seed);
+        const h = u.hostname.toLowerCase();
+        if (h === 'localhost' || h === '[::1]' || h === '::1') {
+          u.hostname = '127.0.0.1';
+          const alt = normalizeOpenAIBaseUrl(u.toString());
+          if (!candidates.includes(alt)) candidates.push(alt);
+        } else if (h === '127.0.0.1') {
+          u.hostname = 'localhost';
+          const alt = normalizeOpenAIBaseUrl(u.toString());
+          if (!candidates.includes(alt)) candidates.push(alt);
+        }
+      } catch {
+        // ignore malformed URL
+      }
+    }
+  }
+  return candidates;
+}
+
+function mapEndpointModelList(ep: OpenAIEndpoint, list: unknown[]): AvailableModel[] {
+  return list
+    .map((item) => {
+      const obj = item && typeof item === 'object' ? (item as { id?: unknown; name?: unknown; model?: unknown }) : {};
+      const modelId =
+        typeof obj.id === 'string' && obj.id
+          ? obj.id
+          : typeof obj.name === 'string' && obj.name
+            ? obj.name
+            : typeof obj.model === 'string' && obj.model
+              ? obj.model
+              : '';
+      if (!modelId) return null;
+      return {
+        id: modelId,
+        endpointId: ep.id,
+        endpointName: ep.name,
+        locality: ep.locality || classifyEndpointLocality(ep.baseUrl),
+      } as AvailableModel;
+    })
+    .filter((m): m is AvailableModel => m !== null);
+}
+
+function isOllamaLikeEndpoint(ep: OpenAIEndpoint, candidateUrl: string): boolean {
+  return (
+    candidateUrl.includes(':11434') ||
+    ep.id === 'ollama' ||
+    (ep.name || '').toLowerCase().includes('ollama')
+  );
+}
+
+let inFlightOllamaAutoStart: Promise<{ started: boolean; alreadyRunning?: boolean; error?: string }> | null = null;
+
+/**
+ * Triggers Vite's dev-only `/__nexus/start-ollama` launcher on loopback targets when
+ * local Ollama is unreachable. Deduplicates concurrent startup calls.
+ */
+export async function ensureLocalOllamaRunning(
+  baseUrl: string,
+  options?: { forceInTest?: boolean; signal?: AbortSignal }
+): Promise<{ started: boolean; alreadyRunning?: boolean; error?: string }> {
+  if (!import.meta.env?.DEV) {
+    return { started: false };
+  }
+  if (import.meta.env?.MODE === 'test' && !options?.forceInTest) {
+    return { started: false };
+  }
+  if (classifyEndpointLocality(baseUrl) !== 'local') {
+    return { started: false };
+  }
+  if (!inFlightOllamaAutoStart) {
+    inFlightOllamaAutoStart = (async () => {
+      try {
+        const res = await fetchWithTimeout(
+          '/__nexus/start-ollama',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ baseUrl }),
+          },
+          40_000,
+          options?.signal
+        );
+        const payload = (await res.json().catch(() => ({}))) as {
+          started?: boolean;
+          alreadyRunning?: boolean;
+          error?: string;
+        };
+        return {
+          started: Boolean(res.ok && payload.started),
+          alreadyRunning: payload.alreadyRunning,
+          error: payload.error,
+        };
+      } catch (err) {
+        return {
+          started: false,
+          error: err instanceof Error ? err.message : undefined,
+        };
+      } finally {
+        inFlightOllamaAutoStart = null;
+      }
+    })();
+  }
+  return inFlightOllamaAutoStart;
+}
+
+async function runSingleProbePass(
+  ep: OpenAIEndpoint,
+  candidates: string[],
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<
+  | { ok: true; models: AvailableModel[]; resolvedBaseUrl: string }
+  | { ok: false; lastHttpStatus?: number; lastError?: unknown; non404Url?: string }
+> {
+  let lastHttpStatus: number | undefined;
+  let lastError: unknown;
+
+  for (const candidate of candidates) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const headers = buildEndpointAuthHeaders(candidate, ep.apiKey);
+    try {
+      const res = await fetchWithTimeout(`${candidate}/models`, { headers }, timeoutMs, signal);
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { data?: unknown[] };
+        return {
+          ok: true,
+          models: mapEndpointModelList(ep, Array.isArray(data.data) ? data.data : []),
+          resolvedBaseUrl: candidate,
+        };
+      }
+      lastHttpStatus = res.status;
+
+      // Fall back to Ollama's native `/api/tags` when hitting an Ollama server whose `/models` path returned 404
+      if (res.status === 404 && isOllamaLikeEndpoint(ep, candidate)) {
+        const rootUrl = candidate.replace(/\/v1$/i, '');
+        const tagRes = await fetchWithTimeout(`${rootUrl}/api/tags`, {}, Math.min(timeoutMs, 4000), signal);
+        if (tagRes.ok) {
+          const json = (await tagRes.json().catch(() => ({}))) as { models?: unknown[] };
+          return {
+            ok: true,
+            models: mapEndpointModelList(ep, Array.isArray(json.models) ? json.models : []),
+            resolvedBaseUrl: candidate.endsWith('/v1') ? candidate : `${rootUrl}/v1`,
+          };
+        }
+      }
+      if (res.status !== 404) {
+        return { ok: false, lastHttpStatus: res.status, non404Url: candidate };
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastError = err;
+    }
+  }
+
+  return { ok: false, lastHttpStatus, lastError };
+}
+
+/**
+ * Probes an OpenAI-compatible or Ollama endpoint cleanly, handling trailing slashes,
+ * missing `/v1` segments, Windows `localhost`/`127.0.0.1` dual-stack mismatches,
+ * native Ollama `/api/tags` discovery, and optional dev auto-start when local Ollama is stopped.
+ */
+export async function probeOpenAIEndpoint(
+  ep: OpenAIEndpoint,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    diagnoseLocalFailure?: boolean;
+    autoStartLocalOllama?: boolean;
+    forceAutoStartInTest?: boolean;
+  }
+): Promise<EndpointProbeResult> {
+  const timeoutMs = options?.timeoutMs ?? 8000;
+  const candidates = buildProbeCandidateBaseUrls(ep.baseUrl);
+  if (candidates.length === 0) {
+    return { ok: false, latencyMs: 0, models: [], resolvedBaseUrl: '', reason: 'Invalid endpoint Base URL' };
+  }
+
+  const startTime = performance.now();
+  let pass = await runSingleProbePass(ep, candidates, timeoutMs, options?.signal);
+
+  if (pass.ok) {
+    return {
+      ok: true,
+      latencyMs: Math.round(performance.now() - startTime),
+      models: pass.models,
+      resolvedBaseUrl: pass.resolvedBaseUrl,
+    };
+  }
+
+  if (pass.non404Url && pass.lastHttpStatus !== undefined) {
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - startTime),
+      models: [],
+      resolvedBaseUrl: pass.non404Url,
+      httpStatus: pass.lastHttpStatus,
+      reason: `HTTP ${pass.lastHttpStatus}`,
+    };
+  }
+
+  // If local Ollama isn't running yet, auto-start `ollama serve` in dev mode and retry once
+  let autoStartError: string | undefined;
+  if (
+    pass.lastHttpStatus === undefined &&
+    options?.autoStartLocalOllama &&
+    classifyEndpointLocality(candidates[0]) === 'local' &&
+    isOllamaLikeEndpoint(ep, candidates[0])
+  ) {
+    const boot = await ensureLocalOllamaRunning(candidates[0], {
+      forceInTest: options.forceAutoStartInTest,
+      signal: options.signal,
+    });
+    if (boot.started) {
+      pass = await runSingleProbePass(ep, candidates, timeoutMs, options.signal);
+      if (pass.ok) {
+        return {
+          ok: true,
+          latencyMs: Math.round(performance.now() - startTime),
+          models: pass.models,
+          resolvedBaseUrl: pass.resolvedBaseUrl,
+          autoStarted: !boot.alreadyRunning,
+        };
+      }
+    } else if (boot.error) {
+      autoStartError = boot.error;
+    }
+  }
+
+  const latencyMs = Math.round(performance.now() - startTime);
+  if (pass.lastHttpStatus !== undefined) {
+    return {
+      ok: false,
+      latencyMs,
+      models: [],
+      resolvedBaseUrl: candidates[0],
+      httpStatus: pass.lastHttpStatus,
+      reason: `HTTP ${pass.lastHttpStatus} (/models not found — verify /v1 suffix)`,
+    };
+  }
+
+  if (pass.lastError instanceof Error && pass.lastError.name === 'AbortError') {
+    return {
+      ok: false,
+      latencyMs,
+      models: [],
+      resolvedBaseUrl: candidates[0],
+      reason: `Timed out (${timeoutMs}ms)`,
+    };
+  }
+
+  if (autoStartError) {
+    return {
+      ok: false,
+      latencyMs,
+      models: [],
+      resolvedBaseUrl: candidates[0],
+      reason: autoStartError,
+    };
+  }
+
+  // Dev-only local loopback diagnostic to distinguish stopped daemon (ECONNREFUSED) from browser CORS
+  if (
+    options?.diagnoseLocalFailure &&
+    import.meta.env?.DEV &&
+    import.meta.env?.MODE !== 'test' &&
+    classifyEndpointLocality(candidates[0]) === 'local'
+  ) {
+    try {
+      const diagRes = await fetchWithTimeout(
+        `/__nexus/probe-local?url=${encodeURIComponent(candidates[0])}`,
+        {},
+        2000,
+        options?.signal
+      );
+      if (diagRes.ok) {
+        const diag = (await diagRes.json()) as { reachable?: boolean; status?: number; code?: string };
+        if (diag.reachable) {
+          return {
+            ok: false,
+            latencyMs,
+            models: [],
+            resolvedBaseUrl: candidates[0],
+            reason: `CORS blocked ${typeof window !== 'undefined' ? window.location.origin : 'browser origin'} (Ollama running — set OLLAMA_ORIGINS=* or open http://localhost:5173)`,
+          };
+        }
+        return {
+          ok: false,
+          latencyMs,
+          models: [],
+          resolvedBaseUrl: candidates[0],
+          reason:
+            diag.code === 'ECONNREFUSED'
+              ? 'Not running (ECONNREFUSED — start Ollama or check port)'
+              : `Offline (${diag.code || 'connection failed'})`,
+        };
+      }
+    } catch {
+      // fall through cleanly
+    }
+  }
+
+  return {
+    ok: false,
+    latencyMs,
+    models: [],
+    resolvedBaseUrl: candidates[0],
+    reason: 'Unreachable (not running or blocked by CORS)',
+  };
+}
+
 export function classifyEndpointLocality(baseUrl: string): EndpointLocality {
   try {
     const parsed = new URL(baseUrl);
@@ -104,21 +466,23 @@ export class OpenAIProvider implements AIProvider {
   }
 
   async checkAvailability(targetEndpoint?: OpenAIEndpoint): Promise<{ available: boolean; reason?: string }> {
-    const ep = targetEndpoint || this.getActiveEndpoint();
-    const url = ep?.baseUrl || this.baseUrl;
-    const key = ep?.apiKey || this.apiKey;
+    const ep: OpenAIEndpoint = targetEndpoint ||
+      this.getActiveEndpoint() || {
+        id: 'default',
+        name: 'Default Endpoint',
+        baseUrl: this.baseUrl,
+        apiKey: this.apiKey,
+        enabled: true,
+      };
 
-    try {
-      const response = await fetchWithTimeout(`${url}/models`, {
-        headers: key ? { Authorization: `Bearer ${key}` } : {},
-      });
-      if (response.ok) {
-        return { available: true };
-      }
-      return { available: false, reason: `HTTP ${response.status} from ${ep?.name || url}` };
-    } catch {
-      return { available: false, reason: `Cannot connect to ${ep?.name || url}` };
+    const probe = await probeOpenAIEndpoint(ep, { timeoutMs: 8000, autoStartLocalOllama: true });
+    if (probe.ok) {
+      return { available: true };
     }
+    return {
+      available: false,
+      reason: probe.reason ? `${probe.reason} (${ep.name})` : `Cannot connect to ${ep.name || ep.baseUrl}`,
+    };
   }
 
   /**
@@ -131,7 +495,7 @@ export class OpenAIProvider implements AIProvider {
   ): Promise<OllamaModelDetails | null> {
     if (!modelId) return null;
     const ep = targetEndpoint || this.getActiveEndpoint();
-    const baseUrl = ep?.baseUrl || this.baseUrl;
+    const baseUrl = normalizeOpenAIBaseUrl(ep?.baseUrl || this.baseUrl);
     const isOllama =
       baseUrl.includes(':11434') ||
       ep?.id === 'ollama' ||
@@ -172,33 +536,9 @@ export class OpenAIProvider implements AIProvider {
   }
 
   async fetchModels(targetEndpoint?: OpenAIEndpoint): Promise<AvailableModel[]> {
-    const mapModels = (ep: OpenAIEndpoint, list: unknown[]): AvailableModel[] =>
-      list
-        .map((item) => {
-          const obj = item && typeof item === 'object' ? (item as { id?: unknown }) : {};
-          if (typeof obj.id !== 'string' || !obj.id) return null;
-          return {
-            id: obj.id,
-            endpointId: ep.id,
-            endpointName: ep.name,
-            locality: ep.locality || classifyEndpointLocality(ep.baseUrl),
-          } as AvailableModel;
-        })
-        .filter((m): m is AvailableModel => m !== null);
-
     if (targetEndpoint) {
-      try {
-        const response = await fetchWithTimeout(`${targetEndpoint.baseUrl}/models`, {
-          headers: targetEndpoint.apiKey ? { Authorization: `Bearer ${targetEndpoint.apiKey}` } : {},
-        });
-        if (response.ok) {
-          const data = (await response.json()) as { data?: unknown[] };
-          return mapModels(targetEndpoint, Array.isArray(data.data) ? data.data : []);
-        }
-      } catch {
-        return [];
-      }
-      return [];
+      const probe = await probeOpenAIEndpoint(targetEndpoint, { timeoutMs: 8000 });
+      return probe.ok ? probe.models : [];
     }
 
     const enabledEndpoints = this.endpoints.filter((e) => e.enabled !== false);
@@ -216,12 +556,9 @@ export class OpenAIProvider implements AIProvider {
 
     const results = await Promise.allSettled(
       enabledEndpoints.map(async (ep) => {
-        const res = await fetchWithTimeout(`${ep.baseUrl}/models`, {
-          headers: ep.apiKey ? { Authorization: `Bearer ${ep.apiKey}` } : {},
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as { data?: unknown[] };
-        return mapModels(ep, Array.isArray(data.data) ? data.data : []);
+        const probe = await probeOpenAIEndpoint(ep, { timeoutMs: 8000, autoStartLocalOllama: true });
+        if (!probe.ok) throw new Error(probe.reason || 'Endpoint unreachable');
+        return probe.models;
       })
     );
 
@@ -390,13 +727,15 @@ export class OpenAIProvider implements AIProvider {
 
     await this.limiter.throttle();
 
+    const cleanBaseUrl = normalizeOpenAIBaseUrl(targetBaseUrl);
+
     let response: Response;
     try {
-      response = await fetch(`${targetBaseUrl}/chat/completions`, {
+      response = await fetch(`${cleanBaseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(targetApiKey ? { Authorization: `Bearer ${targetApiKey}` } : {}),
+          ...buildEndpointAuthHeaders(cleanBaseUrl, targetApiKey),
         },
         body: JSON.stringify(body),
         signal: combinedSignal,

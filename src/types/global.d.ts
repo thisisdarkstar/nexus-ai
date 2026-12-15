@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 interface SpeechRecognitionEvent extends Event {
   resultIndex: number;
   results: SpeechRecognitionResultList;

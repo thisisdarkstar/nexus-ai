@@ -1,9 +1,9 @@
-/// <reference types="vitest" />
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { nexusDevCompanionPlugin } from './companion/nexus-runner/viteDevPlugin.mjs';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), nexusDevCompanionPlugin()],
   build: {
     rolldownOptions: {
       output: {

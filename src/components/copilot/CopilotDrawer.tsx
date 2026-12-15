@@ -821,29 +821,27 @@ export default function CopilotDrawer({
             <div className={styles.contextBar}>
               <div className={styles.contextBarInner}>
                 <div className={styles.contextHeader}>
-                  <span className={styles.contextPill}>
-                    <ActiveTabIcon size={12} />
-                    <span>
-                      Active: {activeMeta.name}
+                  <span
+                    className={styles.contextPill}
+                    title={`Active Module: ${activeMeta.name}${contextTelemetry.focusLabel ? ` · ${contextTelemetry.focusLabel}` : ''}`}
+                  >
+                    <ActiveTabIcon size={11} />
+                    <span className={styles.contextPillText}>
+                      {activeMeta.name}
                       {contextTelemetry.focusLabel ? ` · ${contextTelemetry.focusLabel}` : ''}
                     </span>
                   </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <button
-                      type="button"
-                      className={styles.chip}
-                      onClick={() => setContextEnabled((prev) => !prev)}
-                      title="Toggle automatic live engagement telemetry injection into AI prompts"
-                    >
-                      <span>
-                        Ctx {contextEnabled ? 'ON' : 'OFF'} · {contextTelemetry.scopeCount}S/
-                        {contextTelemetry.verifiedCount}V+{contextTelemetry.unverifiedCount}U
-                      </span>
-                    </button>
-                    <span className={styles.contextModelLabel}>
-                      {settings.provider === 'openai' ? settings.openaiModel || 'OpenAI' : 'Gemini Nano'}
+                  <button
+                    type="button"
+                    className={styles.contextToggleChip}
+                    onClick={() => setContextEnabled((prev) => !prev)}
+                    title={`Engagement Context Injection ${contextEnabled ? 'Enabled' : 'Disabled'} (${contextTelemetry.scopeCount} Scope, ${contextTelemetry.verifiedCount} Verified, ${contextTelemetry.unverifiedCount} Unverified)`}
+                  >
+                    <span>
+                      Ctx {contextEnabled ? 'ON' : 'OFF'} · {contextTelemetry.scopeCount}S/
+                      {contextTelemetry.verifiedCount}V+{contextTelemetry.unverifiedCount}U
                     </span>
-                  </div>
+                  </button>
                 </div>
 
                 {messages.length > 0 && (
@@ -895,17 +893,17 @@ export default function CopilotDrawer({
             {messages.length === 0 ? (
               <div className={styles.welcomeState}>
                 <div className={styles.welcomeIconWrapper}>
-                  <NexusLogo size={26} variant="mark" title="Nexus Security Copilot" />
+                  <NexusLogo size={22} variant="mark" title="Nexus Security Copilot" />
                 </div>
                 <div>
                   <h3 className={styles.welcomeTitle}>Nexus Security Copilot</h3>
                   <p className={styles.welcomeDesc}>
-                    Pair with an AI security specialist for vulnerability triage, scope verification, PoC crafting, and safe remediation.
+                    Context-aware triage, scope verification, PoC crafting, and safe remediation.
                   </p>
                 </div>
 
                 <div className={styles.welcomeSuggestions}>
-                  {activeMeta.suggestions.slice(0, 3).map((sug, i) => (
+                  {activeMeta.suggestions.slice(0, 2).map((sug, i) => (
                     <button
                       key={i}
                       type="button"
@@ -916,29 +914,35 @@ export default function CopilotDrawer({
                       <span>{sug}</span>
                     </button>
                   ))}
+                </div>
+
+                <div className={styles.welcomeWorkflowPills}>
                   <button
                     type="button"
-                    className={styles.suggestionCard}
+                    className={styles.workflowMiniPill}
                     onClick={() => void handleRunWorkflow('explain_selected_finding')}
+                    title="Root Cause Selected Finding"
                   >
-                    <ShieldAlert size={12} color="#38bdf8" />
-                    <span>Root Cause Selected Finding</span>
+                    <ShieldAlert size={11} color="#38bdf8" />
+                    <span>Root Cause Finding</span>
                   </button>
                   <button
                     type="button"
-                    className={styles.suggestionCard}
+                    className={styles.workflowMiniPill}
                     onClick={() => void handleRunWorkflow('analyze_http_exchange')}
+                    title="Audit Active HTTP Request"
                   >
-                    <Terminal size={12} color="#f59e0b" />
-                    <span>Audit Active HTTP Request</span>
+                    <Terminal size={11} color="#f59e0b" />
+                    <span>Audit HTTP</span>
                   </button>
                   <button
                     type="button"
-                    className={styles.suggestionCard}
+                    className={styles.workflowMiniPill}
                     onClick={() => void handleRunWorkflow('coverage_gaps')}
+                    title="Find Missing OWASP Coverage"
                   >
-                    <FileCheck size={12} color="#a855f7" />
-                    <span>Find Missing OWASP Coverage</span>
+                    <FileCheck size={11} color="#a855f7" />
+                    <span>OWASP Gaps</span>
                   </button>
                 </div>
               </div>

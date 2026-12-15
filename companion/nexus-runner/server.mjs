@@ -218,8 +218,12 @@ function isAllowedOrigin(origin) {
 
 function isAllowedHostHeader(hostHeader) {
   if (!hostHeader) return false;
-  const hostOnly = hostHeader.split(':')[0].toLowerCase();
-  return hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '[::1]';
+  try {
+    const hostOnly = new URL(`http://${hostHeader}`).hostname.toLowerCase();
+    return hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 function constantTimeTokenMatch(headerVal) {
@@ -427,7 +431,9 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Nexus Companion Runner listening on http://${HOST}:${PORT}`);
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : PORT;
+  console.log(`Nexus Companion Runner listening on http://${HOST}:${actualPort}`);
   console.log(`Allowed binaries: ${Array.from(ALLOWED_BINARIES).join(', ')}`);
   console.log(`Bearer Token (paste into Nexus AI Runner Settings): ${TOKEN}`);
 });

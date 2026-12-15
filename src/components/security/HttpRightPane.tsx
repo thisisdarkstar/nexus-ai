@@ -560,12 +560,12 @@ export default function HttpRightPane({
                     </span>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                       <code style={{ fontSize: '0.69rem', color: '#7dd3fc', background: 'rgba(15, 23, 42, 0.75)', padding: '0.12rem 0.4rem', borderRadius: '4px' }}>
-                        cd companion/nexus-runner &amp;&amp; node server.mjs
+                        node companion/nexus-runner/server.mjs
                       </code>
                       <button
                         type="button"
                         className={styles.btn}
-                        onClick={() => onCopy('cd companion/nexus-runner && node server.mjs')}
+                        onClick={() => onCopy('node companion/nexus-runner/server.mjs')}
                         style={{ padding: '0.15rem 0.4rem', fontSize: '0.68rem' }}
                       >
                         Copy Cmd
@@ -575,7 +575,7 @@ export default function HttpRightPane({
                   <div style={{ fontSize: '0.71rem', color: '#94a3b8' }}>
                     {policyStatus.relayAuthError
                       ? 'Companion runner rejected the Bearer token (HTTP 401). Paste the current startup token below and retry.'
-                      : 'Start nexus-runner locally and paste its startup Bearer token (session-only) to replay cross-origin HTTP with custom headers like Burp Repeater.'}
+                      : 'Running npm run dev auto-connects locally; on static builds, start nexus-runner locally and paste its Bearer token to replay without CORS limits.'}
                   </div>
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <input

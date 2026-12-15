@@ -17,7 +17,7 @@ import ExecutionPolicySection from './settings/ExecutionPolicySection';
 import CompanionRunnerSection from './settings/CompanionRunnerSection';
 import { db } from '../lib/db';
 import { clearApiKeys } from '../lib/apiKeyStore';
-import { fetchWithTimeout } from '../lib/providers/fetchWithTimeout';
+import { probeOpenAIEndpoint } from '../lib/providers/OpenAIProvider';
 import { DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_ENDPOINTS } from '../lib/constants';
 import {
   DEFAULT_POLICY_CONFIG,
@@ -182,27 +182,17 @@ export default function SettingsModal({
       const fetchAll = async () => {
         const enabled = endpoints.filter((e) => e.enabled !== false);
         const results = await Promise.allSettled(
-          enabled.map(async (ep) => {
-            const res = await fetchWithTimeout(
-              `${ep.baseUrl}/models`,
-              { headers: ep.apiKey ? { Authorization: `Bearer ${ep.apiKey}` } : {} },
-              8000,
-              controller.signal
-            );
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { data?: Array<{ id: string }> };
-            const list = data.data || [];
-            return list.map((m) => ({
-              id: m.id,
-              endpointId: ep.id,
-              endpointName: ep.name,
-            }));
-          })
+          enabled.map((ep) =>
+            probeOpenAIEndpoint(ep, {
+              timeoutMs: 8000,
+              signal: controller.signal,
+            })
+          )
         );
         const all: AvailableModel[] = [];
         results.forEach((r) => {
-          if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-            all.push(...r.value);
+          if (r.status === 'fulfilled' && r.value.ok) {
+            all.push(...r.value.models);
           }
         });
         if (all.length > 0) {
@@ -210,7 +200,7 @@ export default function SettingsModal({
           setOpenaiModel((prev) => prev || all[0].id);
         }
       };
-      fetchAll();
+      void fetchAll();
       return () => controller.abort();
     }
   }, [provider, endpoints]);
@@ -220,36 +210,38 @@ export default function SettingsModal({
       ...prev,
       [ep.id]: { status: 'testing' },
     }));
-    const startTime = performance.now();
     try {
-      const res = await fetchWithTimeout(`${ep.baseUrl}/models`, {
-        headers: ep.apiKey ? { Authorization: `Bearer ${ep.apiKey}` } : {},
+      const probe = await probeOpenAIEndpoint(ep, {
+        timeoutMs: 8000,
+        diagnoseLocalFailure: true,
+        autoStartLocalOllama: true,
       });
-      const latency = Math.round(performance.now() - startTime);
-      if (res.ok) {
-        const data = (await res.json()) as { data?: Array<{ id: string }> };
-        const list = data.data || [];
-        const count = list.length;
+      if (probe.ok) {
+        const count = probe.models.length;
+        if (probe.resolvedBaseUrl && probe.resolvedBaseUrl !== ep.baseUrl) {
+          handleUpdateEndpoint(ep.id, { baseUrl: probe.resolvedBaseUrl });
+        }
         setTestStatus((prev) => ({
           ...prev,
-          [ep.id]: { status: 'online', latency, modelCount: count },
+          [ep.id]: { status: 'online', latency: probe.latencyMs, modelCount: count },
         }));
-        toast('success', `${ep.name}: Connected (${latency}ms, ${count} models)`);
+        toast(
+          'success',
+          probe.autoStarted
+            ? `${ep.name}: Started Ollama automatically (${probe.latencyMs}ms, ${count} models)`
+            : `${ep.name}: Connected (${probe.latencyMs}ms, ${count} models)`
+        );
         setAvailableModels((prev) => {
           const others = prev.filter((m) => m.endpointId !== ep.id);
-          const newModels = list.map((m) => ({
-            id: m.id,
-            endpointId: ep.id,
-            endpointName: ep.name,
-          }));
-          return [...others, ...newModels];
+          return [...others, ...probe.models];
         });
       } else {
+        const reason = probe.reason || 'Unreachable';
         setTestStatus((prev) => ({
           ...prev,
-          [ep.id]: { status: 'error', reason: `HTTP ${res.status}` },
+          [ep.id]: { status: 'error', reason },
         }));
-        toast('error', `${ep.name}: HTTP ${res.status}`);
+        toast('error', `${ep.name}: ${reason}`);
       }
     } catch {
       setTestStatus((prev) => ({
@@ -471,7 +463,7 @@ export default function SettingsModal({
                             </span>
                           )}
                           {test?.status === 'error' && (
-                            <span className={`${styles.statusPill} ${styles.statusError}`}>
+                            <span className={`${styles.statusPill} ${styles.statusError}`} title={test.reason}>
                               ● {test.reason || 'Failed'}
                             </span>
                           )}

@@ -184,4 +184,41 @@ describe('Workbench & Copilot persistent tabs', () => {
     expect(arenaPrompt.isConnected).toBe(true);
     expect(arenaPrompt.value).toBe('Persistent Arena Prompt');
   });
+
+  it('keeps Copilot context header uncluttered with long model names and renders compact welcome pills', () => {
+    const longModelSettings: Settings = {
+      ...mockSettings,
+      openaiModel: 'hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-GGUF:Q4_K_M',
+    };
+    const { container } = render(
+      <CopilotDrawer
+        currentChatId={null}
+        setCurrentChatId={vi.fn()}
+        chats={[]}
+        currentProjectId="default"
+        providerStatus={mockProviderStatus}
+        reloadChats={vi.fn(async () => {})}
+        settings={longModelSettings}
+        onModelChange={vi.fn()}
+        onSettingsChange={vi.fn()}
+        availableModels={[{ id: longModelSettings.openaiModel }]}
+        voice={mockVoice}
+        setVoiceOverlay={vi.fn()}
+        activeSecurityTab="scope"
+        onClose={vi.fn()}
+        isMaximized={false}
+        onToggleMaximize={vi.fn()}
+      />
+    );
+
+    const contextBar = container.querySelector('[class*="contextBar"]');
+    expect(contextBar).toBeTruthy();
+    expect(contextBar?.textContent).not.toContain('DeepSeek-V4-Pro');
+    expect(contextBar?.textContent).toContain('Scope');
+    expect(contextBar?.textContent).toContain('Ctx ON');
+
+    expect(screen.getByRole('button', { name: /Root Cause Finding/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Audit HTTP/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /OWASP Gaps/i })).toBeTruthy();
+  });
 });

@@ -18,13 +18,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.6rem 0.85rem;
+  padding: 0.45rem 0.75rem;
   background: var(--sd-80);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--wa-7);
-  gap: 0.5rem;
+  gap: 0.4rem;
   flex-shrink: 0;
-  min-height: 48px;
+  min-height: 44px;
   box-sizing: border-box;
 }
 
@@ -106,7 +106,7 @@
 .contextBar {
   position: relative;
   z-index: 10;
-  padding: 0.5rem 0.85rem;
+  padding: 0.36rem 0.75rem;
   background: var(--sd-40);
   border-bottom: 1px solid var(--wa-5);
   width: 100%;
@@ -117,35 +117,66 @@
 .contextBarInner {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
   width: 100%;
-}
-
-.contextModelLabel {
-  font-size: 0.68rem;
-  color: var(--text-muted, #64748b);
-  font-family: 'Consolas', monospace;
 }
 
 .contextHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.45rem;
   font-size: 0.72rem;
   color: var(--text-secondary);
+  min-width: 0;
 }
 
 .contextPill {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.2rem 0.55rem;
-  border-radius: 12px;
-  background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.25);
+  gap: 0.32rem;
+  padding: 0.16rem 0.5rem;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.22);
   color: #34d399;
   font-weight: 500;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+  min-width: 0;
+  max-width: 60%;
+  flex-shrink: 1;
+}
+
+.contextPill svg {
+  flex-shrink: 0;
+}
+
+.contextPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contextToggleChip {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0.16rem 0.5rem;
+  border-radius: 6px;
+  background: var(--wa-3);
+  border: 1px solid var(--wa-8);
+  color: var(--text-secondary);
+  font-size: 0.69rem;
+  font-family: 'Consolas', monospace;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.contextToggleChip:hover {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.28);
+  color: #38bdf8;
 }
 
 .quickChips {
@@ -226,57 +257,57 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 1.5rem 1rem;
+  padding: 1.25rem 0.9rem;
   text-align: center;
-  gap: 0.85rem;
+  gap: 0.75rem;
   margin: auto;
 }
 
 .welcomeIconWrapper {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.2), rgba(16, 185, 129, 0.08));
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.16), rgba(16, 185, 129, 0.06));
+  border: 1px solid rgba(56, 189, 248, 0.22);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #38bdf8;
-  box-shadow: 0 0 20px rgba(56, 189, 248, 0.15);
 }
 
 .welcomeTitle {
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 0.2rem;
 }
 
 .welcomeDesc {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   color: var(--text-secondary);
-  max-width: 290px;
+  max-width: 280px;
   line-height: 1.45;
+  margin: 0 auto;
 }
 
 .welcomeSuggestions {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.4rem;
   width: 100%;
-  max-width: 320px;
-  margin-top: 0.4rem;
+  max-width: 300px;
+  margin-top: 0.2rem;
 }
 
 .suggestionCard {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  background: var(--wa-3);
-  border: 1px solid var(--wa-7);
-  border-radius: 8px;
-  font-size: 0.74rem;
+  gap: 0.48rem;
+  padding: 0.45rem 0.7rem;
+  background: var(--wa-2);
+  border: 1px solid var(--wa-6);
+  border-radius: 7px;
+  font-size: 0.73rem;
   color: var(--text-primary);
   cursor: pointer;
   text-align: left;
@@ -288,6 +319,35 @@
   background: rgba(16, 185, 129, 0.1);
   border-color: rgba(16, 185, 129, 0.28);
   color: #34d399;
+}
+
+.welcomeWorkflowPills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+  max-width: 300px;
+}
+
+.workflowMiniPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.24rem 0.52rem;
+  border-radius: 9999px;
+  background: transparent;
+  border: 1px solid var(--wa-7);
+  color: var(--text-secondary);
+  font-size: 0.69rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.workflowMiniPill:hover {
+  background: var(--wa-5);
+  border-color: var(--wa-12);
+  color: var(--text-primary);
 }
 
 /* History Flyout */
@@ -1015,27 +1075,35 @@
 .subTabBar {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.35rem 0.85rem;
+  gap: 0.2rem;
+  padding: 0.28rem 0.75rem;
   background: var(--sd-90);
   border-bottom: 1px solid var(--wa-7);
   flex-shrink: 0;
   box-sizing: border-box;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.subTabBar::-webkit-scrollbar {
+  display: none;
 }
 
 .subTabBtn {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.28rem 0.65rem;
+  gap: 0.3rem;
+  padding: 0.24rem 0.55rem;
   border-radius: 5px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .subTabBtn:hover {

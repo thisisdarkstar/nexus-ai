@@ -59,6 +59,8 @@ export function isLoopbackRunnerUrl(rawUrl: string): boolean {
 }
 
 class CompanionRunnerClient {
+  private autoBootstrapPromise: Promise<boolean> | null = null;
+
   public getConfig(): RunnerConfig {
     let baseUrl = DEFAULT_RUNNER_URL;
     let token = '';
@@ -298,6 +300,64 @@ class CompanionRunnerClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Automatically pairs the browser session with the dev-only Vite companion bootstrap
+   * endpoint when running locally (`npm run dev`). Never executes in production builds
+   * or during unit tests unless `forceInTest` is explicitly requested.
+   */
+  public async ensureAutoConfigured(options?: {
+    forceInTest?: boolean;
+    refreshIfOffline?: boolean;
+  }): Promise<boolean> {
+    if (!import.meta.env?.DEV) {
+      return false;
+    }
+    if (import.meta.env?.MODE === 'test' && !options?.forceInTest) {
+      return false;
+    }
+
+    if (this.isConfigured()) {
+      if (!options?.refreshIfOffline) {
+        return true;
+      }
+      const health = await this.checkHealth(800);
+      if (health.available) {
+        return true;
+      }
+    }
+
+    if (!this.autoBootstrapPromise) {
+      this.autoBootstrapPromise = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const res = await fetch('/__nexus/companion-bootstrap', {
+            method: 'GET',
+            signal: controller.signal,
+          });
+          if (!res.ok) return false;
+          const data = (await res.json().catch(() => ({}))) as {
+            available?: boolean;
+            baseUrl?: string;
+            token?: string;
+          };
+          if (data.available && data.baseUrl && data.token && isLoopbackRunnerUrl(data.baseUrl)) {
+            this.setConfig({ baseUrl: data.baseUrl, token: data.token });
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        } finally {
+          clearTimeout(timer);
+          this.autoBootstrapPromise = null;
+        }
+      })();
+    }
+
+    return this.autoBootstrapPromise;
   }
 }
 

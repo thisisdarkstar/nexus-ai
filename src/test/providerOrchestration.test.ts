@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   OpenAIProvider,
+  buildEndpointAuthHeaders,
   classifyEndpointLocality,
+  normalizeOpenAIBaseUrl,
+  probeOpenAIEndpoint,
 } from '../lib/providers/OpenAIProvider';
 import { ChromeAIProvider } from '../lib/providers/ChromeAIProvider';
 import {
@@ -279,5 +282,87 @@ describe('Step 4 AI Provider & Multi-Endpoint Orchestration', () => {
     }
     expect(resultChunks.join('')).toBe('recovered');
     expect(fallbackEvents).toEqual(['ollama->lmstudio']);
+  });
+
+  it('normalizes Ollama base URLs, omits dummy sk-local headers on loopback, and falls back to 127.0.0.1 and /api/tags', async () => {
+    expect(normalizeOpenAIBaseUrl(' http://localhost:11434/v1/// ')).toBe('http://localhost:11434/v1');
+    expect(normalizeOpenAIBaseUrl('http://localhost:11434/v1/models')).toBe('http://localhost:11434/v1');
+    expect(normalizeOpenAIBaseUrl('http://localhost:11434/v1/chat/completions')).toBe('http://localhost:11434/v1');
+
+    expect(buildEndpointAuthHeaders('http://localhost:11434/v1', 'sk-local')).toEqual({});
+    expect(buildEndpointAuthHeaders('http://localhost:11434/v1', 'real-local-key')).toEqual({
+      Authorization: 'Bearer real-local-key',
+    });
+    expect(buildEndpointAuthHeaders('https://api.openai.com/v1', 'sk-local')).toEqual({
+      Authorization: 'Bearer sk-local',
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      // Simulate IPv6 localhost failing while IPv4 127.0.0.1 responds cleanly on /api/tags
+      if (url.startsWith('http://localhost:11434')) {
+        throw new TypeError('Failed to fetch');
+      }
+      if (url === 'http://127.0.0.1:11434/v1/models') {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url === 'http://127.0.0.1:11434/api/tags') {
+        return new Response(JSON.stringify({ models: [{ name: 'qwen3.5:4b' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Bad', { status: 500 });
+    });
+
+    const res = await probeOpenAIEndpoint({
+      id: 'ollama',
+      name: 'Ollama (Local)',
+      baseUrl: 'http://localhost:11434/v1/',
+      apiKey: 'sk-local',
+      enabled: true,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.resolvedBaseUrl).toBe('http://127.0.0.1:11434/v1');
+    expect(res.models.map((m) => m.id)).toEqual(['qwen3.5:4b']);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === 'http://127.0.0.1:11434/api/tags')).toBe(true);
+  });
+
+  it('auto-starts stopped local Ollama via /__nexus/start-ollama and retries discovery cleanly', async () => {
+    let booted = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/__nexus/start-ollama') {
+        booted = true;
+        return new Response(JSON.stringify({ started: true, alreadyRunning: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (!booted) {
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'llama3.2:latest' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const autoRes = await probeOpenAIEndpoint(
+      {
+        id: 'ollama',
+        name: 'Ollama (Local)',
+        baseUrl: 'http://localhost:11434/v1',
+        apiKey: 'sk-local',
+        enabled: true,
+      },
+      { autoStartLocalOllama: true, forceAutoStartInTest: true }
+    );
+
+    expect(autoRes.ok).toBe(true);
+    expect(autoRes.autoStarted).toBe(true);
+    expect(autoRes.models.map((m) => m.id)).toEqual(['llama3.2:latest']);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === '/__nexus/start-ollama')).toBe(true);
   });
 });
