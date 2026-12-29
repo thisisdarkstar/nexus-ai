@@ -340,14 +340,14 @@ export function buildBountyExportBundle(
     workspaces: [
       {
         id: 'ws-nexus-export',
-        name: vars.host || vars.target || 'Nexus AI Export',
+        name: vars.host || vars.target || 'Bodkin Export',
         target: vars.target || '',
         host: vars.host || '',
         token: vars.token || '',
         cookie: vars.cookie || '',
         collab: vars.collab || '',
         notes: [
-          `Exported from Nexus AI Checklist Tracker (${testedCount}/${items.length} tested)`,
+          `Exported from Bodkin Checklist Tracker (${testedCount}/${items.length} tested)`,
           ...itemNotes,
         ].join('\n'),
         checked: checkedMap,

@@ -103,12 +103,12 @@ export default function WorkbenchHeader({
     <header className={styles.header}>
       {/* Left: Brand, Engagement Selector, Scope Pill */}
       <div className={styles.leftGroup}>
-        <div className={styles.brand} onClick={() => onTabChange('dashboard')} title="Nexus AI Security Dashboard">
+        <div className={styles.brand} onClick={() => onTabChange('dashboard')} title="Bodkin Security Dashboard">
           <div className={styles.brandIcon}>
-            <NexusLogo size={30} variant="badge" title="Nexus AI Logo" />
+            <NexusLogo size={30} variant="badge" title="Bodkin Logo" />
           </div>
           <div className={styles.brandTextGroup}>
-            <span className={styles.brandTitle}>NEXUS AI</span>
+            <span className={styles.brandTitle}>BODKIN</span>
             <span className={styles.brandBadge}>SECURITY WORKBENCH</span>
           </div>
         </div>
@@ -138,7 +138,7 @@ export default function WorkbenchHeader({
               type="button"
               className={styles.iconBtn}
               onClick={onExportProject}
-              title="Export active project (.nexus bundle)"
+              title="Export active project (.bodkin bundle)"
               aria-label="Export active project"
             >
               <Download size={13} color="#38bdf8" />
@@ -149,7 +149,7 @@ export default function WorkbenchHeader({
               <input
                 ref={projectImportInputRef}
                 type="file"
-                accept=".nexus,.json"
+                accept=".bodkin,.nexus,.json"
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -161,7 +161,7 @@ export default function WorkbenchHeader({
                 type="button"
                 className={styles.iconBtn}
                 onClick={() => projectImportInputRef.current?.click()}
-                title="Import project bundle or full archive (.nexus / .json)"
+                title="Import project bundle or full archive (.bodkin / .nexus / .json)"
                 aria-label="Import project"
               >
                 <FolderUp size={13} color="#34d399" />

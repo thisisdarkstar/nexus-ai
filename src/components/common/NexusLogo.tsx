@@ -8,20 +8,20 @@ interface NexusLogoProps {
 }
 
 /**
- * Custom Nexus AI emblem (Hex Cyber Shield + Neural N Lattice).
+ * Bodkin emblem (forged armor-piercing arrowhead by Darkstar).
  * Uses unique per-instance gradient IDs so multiple sizes render safely on the same page.
  */
 export default function NexusLogo({
   size = 24,
   variant = 'badge',
   className,
-  title = 'Nexus AI',
+  title = 'Bodkin',
 }: NexusLogoProps) {
   const uid = useId().replace(/:/g, '');
-  const bgId = `nx-bg-${uid}`;
-  const shieldStrokeId = `nx-ss-${uid}`;
-  const shieldFillId = `nx-sf-${uid}`;
-  const coreId = `nx-core-${uid}`;
+  const bgId = `bk-bg-${uid}`;
+  const leftId = `bk-left-${uid}`;
+  const rightId = `bk-right-${uid}`;
+  const tangId = `bk-tang-${uid}`;
 
   return (
     <svg
@@ -40,19 +40,19 @@ export default function NexusLogo({
           <stop offset="65%" stopColor="#07101f" />
           <stop offset="100%" stopColor="#030712" />
         </radialGradient>
-        <linearGradient id={shieldStrokeId} x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38bdf8" />
-          <stop offset="55%" stopColor="#2dd4bf" />
-          <stop offset="100%" stopColor="#10b981" />
+        <linearGradient id={leftId} x1="16" y1="8" x2="32" y2="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#e0f2fe" />
+          <stop offset="35%" stopColor="#38bdf8" />
+          <stop offset="100%" stopColor="#2dd4bf" />
         </linearGradient>
-        <linearGradient id={shieldFillId} x1="32" y1="10" x2="32" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.18" />
-          <stop offset="100%" stopColor="#10b981" stopOpacity="0.06" />
+        <linearGradient id={rightId} x1="32" y1="8" x2="48" y2="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0ea5e9" />
+          <stop offset="55%" stopColor="#0d9488" />
+          <stop offset="100%" stopColor="#059669" />
         </linearGradient>
-        <linearGradient id={coreId} x1="21" y1="22" x2="43" y2="43" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#7dd3fc" />
-          <stop offset="50%" stopColor="#38bdf8" />
-          <stop offset="100%" stopColor="#34d399" />
+        <linearGradient id={tangId} x1="32" y1="36" x2="32" y2="57" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#34d399" />
+          <stop offset="100%" stopColor="#065f46" />
         </linearGradient>
       </defs>
 
@@ -72,25 +72,19 @@ export default function NexusLogo({
         </>
       )}
 
+      <path d="M32 7.5L16 41.5L32 33.5Z" fill={`url(#${leftId})`} />
+      <path d="M32 7.5L48 41.5L32 33.5Z" fill={`url(#${rightId})`} />
+      <path d="M16 41.5L32 33.5L32 43.5Z" fill="#0b3a4f" />
+      <path d="M48 41.5L32 33.5L32 43.5Z" fill="#064e3b" />
+      <path d="M29 41L32 38L35 41L34 54.5L32 56.8L30 54.5Z" fill={`url(#${tangId})`} />
+      <path d="M32 7.5V33.5" stroke="#e0f2fe" strokeOpacity="0.85" strokeWidth="1.4" strokeLinecap="round" />
       <path
-        d="M32 9.5L51.5 17.5V32C51.5 43.2 43.1 51.6 32 55.2C20.9 51.6 12.5 43.2 12.5 32V17.5L32 9.5Z"
-        fill={`url(#${shieldFillId})`}
-        stroke={`url(#${shieldStrokeId})`}
-        strokeWidth={variant === 'mark' ? 3.8 : 3.2}
+        d="M32 7.5L48 41.5L32 43.5L16 41.5Z"
+        stroke="#7dd3fc"
+        strokeOpacity="0.45"
+        strokeWidth="1.1"
         strokeLinejoin="round"
       />
-
-      <path
-        d="M23 41.5V22.5L41 41.5V22.5"
-        stroke={`url(#${coreId})`}
-        strokeWidth={variant === 'mark' ? 5 : 4.6}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      <circle cx="23" cy="22.5" r="2.6" fill="#7dd3fc" />
-      <circle cx="41" cy="41.5" r="2.6" fill="#34d399" />
-      <circle cx="32" cy="14" r="1.8" fill="#10b981" />
     </svg>
   );
 }
@@ -99,5 +93,5 @@ export default function NexusLogo({
  * Self-contained inline SVG string for standalone HTML / Print VAPT exports.
  */
 export function getNexusReportMarkSvg(size = 18): string {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align:middle;flex-shrink:0"><path d="M32 9.5L51.5 17.5V32C51.5 43.2 43.1 51.6 32 55.2C20.9 51.6 12.5 43.2 12.5 32V17.5L32 9.5Z" fill="#0ea5e9" fill-opacity="0.16" stroke="#10b981" stroke-width="3.8" stroke-linejoin="round"/><path d="M23 41.5V22.5L41 41.5V22.5" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="23" cy="22.5" r="2.6" fill="#7dd3fc"/><circle cx="41" cy="41.5" r="2.6" fill="#34d399"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align:middle;flex-shrink:0"><path d="M32 7.5L16 41.5L32 33.5Z" fill="#38bdf8"/><path d="M32 7.5L48 41.5L32 33.5Z" fill="#0d9488"/><path d="M16 41.5L32 33.5L32 43.5Z" fill="#0b3a4f"/><path d="M48 41.5L32 33.5L32 43.5Z" fill="#064e3b"/><path d="M29 41L32 38L35 41L34 54.5L32 56.8L30 54.5Z" fill="#10b981"/><path d="M32 7.5V33.5" stroke="#e0f2fe" stroke-opacity="0.85" stroke-width="1.4" stroke-linecap="round"/></svg>`;
 }

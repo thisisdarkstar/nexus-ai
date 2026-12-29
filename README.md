@@ -1,4 +1,4 @@
-# 🛡️ Nexus AI - Advanced Local AI & Security Engineering Workbench
+# Bodkin - Local-First AI Security Engineering Workbench
 
 [![React](https://img.shields.io/badge/React-19.2-61dafb.svg?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -6,7 +6,7 @@
 [![Pyodide](https://img.shields.io/badge/Pyodide-WebAssembly-ffd43b.svg?logo=python&logoColor=blue)](https://pyodide.org/)
 [![License](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
-**Nexus AI** is a production-grade, local-first artificial intelligence assistant and cybersecurity engineering workbench. Built with React 19, TypeScript, and Vite, Nexus seamlessly bridges local Large Language Models (via **Ollama**, **LM Studio**, or **Chrome Gemini Nano**) with a comprehensive suite of **17 specialized penetration testing and security analysis modules**.
+**Bodkin** (by Darkstar) is a local-first AI security engineering and penetration testing workbench. Built with React 19, TypeScript, and Vite, Bodkin bridges local Large Language Models (via **Ollama**, **LM Studio**, or **Chrome Gemini Nano**) with a comprehensive suite of **17 specialized penetration testing and security analysis modules**.
 
 ---
 
@@ -143,7 +143,7 @@ npm run preview
    # or
    ollama run llama3.2
    ```
-2. Open **Nexus AI Settings** (⚙️ bottom left).
+2. Open **Bodkin Settings** (⚙️ bottom left).
 3. Ensure the **OpenAI Compatible API** endpoint is set to `http://localhost:11434/v1`.
 4. Your locally installed models will automatically appear in the model selector dropdown.
 
@@ -159,7 +159,7 @@ npm run preview
 ---
 
 ## 🛡️ Security & Responsible Use Notice
-Nexus AI is built for authorized security testing, educational research, defensive threat modeling, and bug bounty hunting. Users are strictly responsible for complying with all applicable laws and ensuring they have explicit permission before assessing or testing any target infrastructure.
+Bodkin is built for authorized security testing, educational research, defensive threat modeling, and bug bounty hunting. Users are strictly responsible for complying with all applicable laws and ensuring they have explicit permission before assessing or testing any target infrastructure.
 
 ---
 

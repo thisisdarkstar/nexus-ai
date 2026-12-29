@@ -674,7 +674,7 @@ function AppContent() {
     try {
       const redactSecrets = localStorage.getItem('nexus_bundle_redact_secrets') !== 'false';
       await exportEngagementBundle(currentProjectId, { redactSecrets });
-      toast('success', 'Exported active engagement (.nexus).');
+      toast('success', 'Exported active engagement (.bodkin).');
     } catch (err) {
       toast('error', err instanceof Error ? err.message : 'Project export failed.');
     }

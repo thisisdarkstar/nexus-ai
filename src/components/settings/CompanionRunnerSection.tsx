@@ -156,7 +156,7 @@ export default function CompanionRunnerSection() {
           />
           <span>
             <ShieldCheck size={13} style={{ display: 'inline', marginRight: '4px' }} />
-            Redact Bearer tokens, cookies &amp; API keys on `.nexus` bundle exports
+            Redact Bearer tokens, cookies &amp; API keys on `.bodkin` bundle exports
           </span>
         </label>
 

@@ -200,6 +200,7 @@ export function useChatEngine({
   }, []);
 
   useEffect(() => {
+    let active = true;
     async function loadChat() {
       if (skipNextLoadRef.current) {
         skipNextLoadRef.current = false;
@@ -207,22 +208,35 @@ export function useChatEngine({
       }
       if (currentChatId) {
         setIsLoadingChat(true);
-        const chats = await db.getChats();
-        const chat = chats.find((c) => c.id === currentChatId);
-        if (chat) {
-          setMessages(chat.messages || []);
-          setTitle(chat.title);
-          setChatSystemPrompt(chat.systemPrompt || '');
-          if (chat.provider && onModelChange) onModelChange(chat.provider, chat.model || '');
+        try {
+          const chats = await db.getChats();
+          if (!active) return;
+          const chat = chats.find((c) => c.id === currentChatId);
+          if (chat) {
+            setMessages(chat.messages || []);
+            setTitle(chat.title);
+            setChatSystemPrompt(chat.systemPrompt || '');
+            if (chat.provider && onModelChange) onModelChange(chat.provider, chat.model || '');
+          } else {
+            setMessages([]);
+            setTitle('New Conversation');
+            setChatSystemPrompt('');
+          }
+        } catch (err) {
+          console.error('Failed to load conversation:', err);
+        } finally {
+          if (active) setIsLoadingChat(false);
         }
-        setIsLoadingChat(false);
       } else {
         setMessages([]);
         setTitle('New Conversation');
         setChatSystemPrompt('');
       }
     }
-    loadChat();
+    void loadChat();
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentChatId]);
 
@@ -363,20 +377,36 @@ export function useChatEngine({
     const thinkingTracker = createThinkingTracker(startTime);
 
     const existingBranches = oldMsg.branches || [];
-    const branchIndex = existingBranches.length;
-    const archivedHead: Message = {
+    const currentBranchIdx = oldMsg.branchIndex ?? existingBranches.length;
+    const isCurrentErrorOrEmpty = Boolean(
+      oldMsg.error || (oldMsg.cancelled && !oldMsg.content.trim())
+    );
+    const headCandidate: Message = {
       ...(oldMsg.headSnapshot ?? oldMsg),
       branches: undefined,
       branchIndex: undefined,
       headSnapshot: undefined,
     };
+    const isHeadErrorOrEmpty = Boolean(
+      headCandidate.error || (headCandidate.cancelled && !headCandidate.content.trim())
+    );
+    // Avoid piling up dead error/empty-cancelled attempts as permanent branches.
+    const nextBranches =
+      !isHeadErrorOrEmpty && !isCurrentErrorOrEmpty
+        ? [...existingBranches, headCandidate]
+        : oldMsg.headSnapshot && !isHeadErrorOrEmpty
+          ? [
+              ...existingBranches.filter((_, idx) => idx !== currentBranchIdx),
+              headCandidate,
+            ]
+          : existingBranches;
     const placeholderAi: Message = {
       role: 'ai',
       content: '',
       thinkingStartedAt: startTime,
       thinkingTime: undefined,
-      branches: [...existingBranches, archivedHead],
-      branchIndex: branchIndex + 1,
+      branches: nextBranches.length > 0 ? nextBranches : undefined,
+      branchIndex: nextBranches.length > 0 ? nextBranches.length : undefined,
       citations: retrievedCitations.length > 0 ? retrievedCitations : undefined,
     };
     setMessages([...history, placeholderAi]);
@@ -839,6 +869,78 @@ export function useChatEngine({
     });
   };
 
+  const handleDeleteMessage = (messageIndex: number) => {
+    if (isGenerating) return;
+    const current = messagesRef.current;
+    const msg = current[messageIndex];
+    if (!msg) return;
+
+    undoRedo.pushSnapshot(current);
+    let nextMessages: Message[];
+
+    if (msg.branches && msg.branches.length > 0) {
+      const currentIdx = msg.branchIndex ?? msg.branches.length;
+      const headMsg: Message = msg.headSnapshot ?? {
+        ...msg,
+        branches: undefined,
+        branchIndex: undefined,
+        headSnapshot: undefined,
+      };
+      const all = [...msg.branches, headMsg];
+      const remaining = all.filter((_, idx) => idx !== currentIdx);
+      nextMessages = [...current];
+
+      if (remaining.length === 0) {
+        nextMessages.splice(messageIndex, 1);
+      } else if (remaining.length === 1) {
+        nextMessages[messageIndex] = {
+          ...remaining[0],
+          branches: undefined,
+          branchIndex: undefined,
+          headSnapshot: undefined,
+        };
+      } else {
+        const newHead = remaining[remaining.length - 1];
+        const newBranches = remaining.slice(0, -1);
+        const newIdx = Math.min(currentIdx, remaining.length - 1);
+        nextMessages[messageIndex] =
+          newIdx === newBranches.length
+            ? {
+                ...newHead,
+                branches: newBranches,
+                branchIndex: newIdx,
+                headSnapshot: undefined,
+              }
+            : {
+                ...newBranches[newIdx],
+                branches: newBranches,
+                branchIndex: newIdx,
+                headSnapshot: newHead,
+              };
+      }
+    } else {
+      nextMessages = current.filter((_, idx) => idx !== messageIndex);
+    }
+
+    setMessages(nextMessages);
+    const sessionChatId = currentChatIdRef.current;
+    if (sessionChatId) {
+      void db
+        .saveChat({
+          id: sessionChatId,
+          workspaceId: currentProjectId || 'default',
+          title,
+          messages: nextMessages,
+          systemPrompt: chatSystemPrompt,
+          provider: settings.provider,
+          model: settings.provider === 'openai' ? settings.openaiModel : 'Gemini Nano',
+          updatedAt: Date.now(),
+        } as Chat)
+        .then(() => reloadChats())
+        .catch((err) => console.error('Failed to save chat after removing message:', err));
+    }
+  };
+
   return {
     messages,
     setMessages,
@@ -866,6 +968,7 @@ export function useChatEngine({
     handleSpeakMessage,
     handleRegenerateTitle,
     handleSwitchBranch,
+    handleDeleteMessage,
     handleUndo,
     handleRedo,
     canUndo: undoRedo.canUndo,

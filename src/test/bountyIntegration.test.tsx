@@ -77,7 +77,7 @@ function createSampleWorkspaceBundle() {
   };
 }
 
-describe('BountyChecklist <-> Nexus AI Unified Integration', () => {
+describe('BountyChecklist <-> Bodkin Unified Integration', () => {
   beforeEach(async () => {
     localStorage.clear();
     sessionStorage.clear();

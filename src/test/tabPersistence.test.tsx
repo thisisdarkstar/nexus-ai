@@ -38,6 +38,7 @@ vi.mock('../hooks/useChatEngine', () => ({
       handleSpeakMessage: vi.fn(),
       handleRegenerateTitle: vi.fn(),
       handleSwitchBranch: vi.fn(),
+      handleDeleteMessage: vi.fn(),
       handleUndo: vi.fn(),
       handleRedo: vi.fn(),
       canUndo: false,

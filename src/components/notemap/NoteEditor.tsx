@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   Italic,
@@ -10,6 +10,7 @@ import {
   Quote,
   GitBranch,
 } from 'lucide-react';
+import { enhanceCodeBlocks } from '../../lib/codeBlockActions';
 import { renderMarkdown } from '../../lib/markdown';
 import styles from './NoteEditor.module.css';
 
@@ -30,6 +31,17 @@ export default function NoteEditor({
 }: NoteEditorProps) {
   const [viewMode, setViewMode] = useState<'write' | 'split' | 'preview'>('split');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+
+  const renderedHtml = useMemo(
+    () => renderMarkdown(`# ${title || 'Untitled Note'}\n\n${content}`),
+    [title, content]
+  );
+
+  useEffect(() => {
+    if (viewMode === 'write' || !previewRef.current) return;
+    enhanceCodeBlocks(previewRef.current, { workbenchActions: false });
+  }, [renderedHtml, viewMode]);
 
   const insertSnippet = (before: string, after = '', placeholder = 'text') => {
     const el = textareaRef.current;
@@ -186,10 +198,11 @@ export default function NoteEditor({
 
         {viewMode !== 'write' && (
           <div
+            ref={previewRef}
             className={styles.panePreview}
             aria-label="Rendered note preview"
             dangerouslySetInnerHTML={{
-              __html: renderMarkdown(`# ${title || 'Untitled Note'}\n\n${content}`),
+              __html: renderedHtml,
             }}
           />
         )}

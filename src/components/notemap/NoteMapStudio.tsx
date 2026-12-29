@@ -19,6 +19,7 @@ import { buildMindmapSvg } from '../../lib/notemap/layout';
 import {
   appendNodeToWorkspace,
   createBlankDocument,
+  deriveNoteTitleFromMarkdown,
   loadNoteMapWorkspace,
   markdownToMindmap,
   mindmapToMarkdownOutline,
@@ -92,9 +93,28 @@ export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioPr
       setWorkspace((prev) => appendNodeToWorkspace(prev, payload));
     });
 
+    const unsubSaveNote = eventBus.subscribe('notemap:save-note', (payload) => {
+      const title = payload.title?.trim() || deriveNoteTitleFromMarkdown(payload.content);
+      const doc = createBlankDocument('note', title);
+      const noteDoc: NoteMapDocument = {
+        ...doc,
+        title,
+        noteContent: payload.content,
+        mindmap: markdownToMindmap(payload.content, title),
+        updatedAt: Date.now(),
+      };
+      setWorkspace((prev) => ({
+        ...prev,
+        activeDocId: noteDoc.id,
+        documents: [noteDoc, ...prev.documents],
+      }));
+      if (payload.open) setIsOpen(true);
+    });
+
     return () => {
       unsubOpen();
       unsubAdd();
+      unsubSaveNote();
     };
   }, []);
 
@@ -197,7 +217,7 @@ export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioPr
           <section
             role="dialog"
             aria-modal="true"
-            aria-label="Nexus Notes and Mindmap Studio"
+            aria-label="Bodkin Notes and Mindmap Studio"
             className={`${styles.windowShell} ${isMaximized ? styles.windowShellMaximized : ''}`}
           >
             {/* Header Bar */}

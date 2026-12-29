@@ -11,17 +11,24 @@ export class StorageDB {
   dbName: string;
   dbVersion: number;
   db: IDBDatabase | null;
+  private initPromise: Promise<void> | null;
 
   constructor() {
     this.dbName = 'nexus_ai_react_db';
     this.dbVersion = 4;
     this.db = null;
+    this.initPromise = null;
   }
 
   async init(): Promise<void> {
-    return new Promise((resolve, reject) => {
+    if (this.db) return;
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = new Promise<void>((resolve, reject) => {
       const request = indexedDB.open(this.dbName, this.dbVersion);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => {
+        this.initPromise = null;
+        reject(request.error);
+      };
       request.onsuccess = () => {
         this.db = request.result;
         resolve();
@@ -65,6 +72,7 @@ export class StorageDB {
         }
       };
     });
+    return this.initPromise;
   }
 
   private assertDb(): IDBDatabase {
@@ -108,6 +116,7 @@ export class StorageDB {
   }
 
   async getChats(): Promise<Chat[]> {
+    if (!this.db) await this.init();
     return new Promise((resolve, reject) => {
       const tx = this.assertDb().transaction('chats', 'readonly');
       const store = tx.objectStore('chats');

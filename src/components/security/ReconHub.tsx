@@ -319,7 +319,7 @@ export default function ReconHub({ onSendToAI }: ReconHubProps) {
   const handleReplayInHttp = (asset: ReconAsset) => {
     try {
       const urlObj = new URL(asset.url);
-      const rawReq = `GET ${urlObj.pathname || '/'}${urlObj.search || ''} HTTP/1.1\nHost: ${asset.host}\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) NexusBounty/2.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nConnection: close\n\n`;
+      const rawReq = `GET ${urlObj.pathname || '/'}${urlObj.search || ''} HTTP/1.1\nHost: ${asset.host}\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Bodkin/2.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nConnection: close\n\n`;
       workbenchBridge.loadHttp(rawReq);
     } catch {
       workbenchBridge.loadHttp(`GET / HTTP/1.1\nHost: ${asset.host}\n\n`);
@@ -659,12 +659,14 @@ Please provide:
           className={`${styles.btn} ${styles.btnPrimary}`}
           onClick={() => {
             const prompt = `I am conducting an authorized penetration test on target: **${cleanDomain}**.
-Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specifically for this domain:
+Generate an in-depth, executable **OSINT & Reconnaissance Runbook** tailored specifically for this domain. Do NOT give a vague overview — provide concrete copy-pasteable \`bash\` blocks, tables, and expected deliverables:
 
-1. **Subdomain Takeover & CNAME Patterns**: Common cloud services and DNS checks.
-2. **High-Yield Search Queries & Dorks**: Specific dorks for GitHub, Shodan, Censys, and SecurityTrails.
-3. **API & Hidden Endpoint Strategy**: Framework-specific paths to probe.
-4. **Cloud Asset Discovery**: Cloud storage bucket enumeration commands.`;
+1. **Passive Subdomain & Asset Discovery**: Exact \`bash\` commands (\`subfinder\`, certificate transparency, sorting/deduping, \`httpx -status-code -title -tech-detect -json\`) saving results into clean workspace files.
+2. **Subdomain Takeover & DNS Checks**: Exact DNS/CNAME inspection commands and verification workflow (non-invasive evidence only — never claim abandoned resources without permission).
+3. **High-Yield OSINT Dorks Table**: Specific, ready-to-paste queries for GitHub, Shodan, Censys, and Google targeting exposed docs, APIs, staging hosts, and misconfigurations.
+4. **JavaScript, API & Hidden Endpoint Strategy**: Practical steps to pull live JS bundles, extract routes/auth flows/feature flags, and map high-value endpoints.
+5. **Cloud Asset Discovery**: Safe passive checks and naming permutations for public storage buckets / CDN origins.
+6. **Execution Order & Prioritization Table**: Ranked P0/P1/P2 workflow, deliverable format, and scope/rate-limit hygiene reminder.`;
             onSendToAI(prompt);
           }}
         >

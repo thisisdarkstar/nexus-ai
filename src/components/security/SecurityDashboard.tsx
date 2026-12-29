@@ -167,7 +167,7 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nexus_project_${projectId}_${Date.now()}.nexus.json`;
+    a.download = `bodkin_project_${projectId}_${Date.now()}.bodkin.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -238,7 +238,7 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
             type="button"
             className={styles.btn}
             onClick={handleImportArchive}
-            title="Import an existing .nexus.json engagement archive"
+            title="Import an existing .bodkin.json or .nexus.json engagement archive"
           >
             <Upload size={14} /> Import Archive
           </button>
@@ -248,7 +248,7 @@ export default function SecurityDashboard({ onTabChange, onSendToAI }: SecurityD
             onClick={handleExportArchive}
             title="Export complete project state into a portable JSON backup"
           >
-            <Download size={14} /> Export Project (.nexus.json)
+            <Download size={14} /> Export Project (.bodkin.json)
           </button>
           {onSendToAI && (
             <button

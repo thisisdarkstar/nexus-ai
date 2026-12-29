@@ -3,6 +3,7 @@ import { act, render, screen, fireEvent } from '@testing-library/react';
 import FloatingDock from '../components/workbench/FloatingDock';
 import NoteMapStudio from '../components/notemap/NoteMapStudio';
 import { workbenchBridge } from '../lib/security/workbenchBridge';
+import { eventBus } from '../core/bus/EventBus';
 
 describe('FloatingDock quick launcher', () => {
   beforeEach(() => {
@@ -76,7 +77,7 @@ describe('FloatingDock quick launcher', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open quick tools/i }));
     fireEvent.click(screen.getByRole('button', { name: /Open Notes & Mindmap/i }));
     expect(
-      await screen.findByRole('dialog', { name: /Nexus Notes and Mindmap Studio/i })
+      await screen.findByRole('dialog', { name: /Bodkin Notes and Mindmap Studio/i })
     ).toBeTruthy();
   });
 
@@ -89,5 +90,19 @@ describe('FloatingDock quick launcher', () => {
     expect(screen.getByRole('button', { name: /Restore terminal/i })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Restore terminal/i }));
     expect(screen.getByRole('button', { name: /Maximize terminal/i })).toBeTruthy();
+  });
+
+  it('prefills multi-line commands into the terminal prompt without auto-executing on terminal:open', async () => {
+    render(<FloatingDock />);
+    act(() => {
+      eventBus.publish('terminal:open', {
+        command: 'subfinder -d a.example -silent\nsubfinder -d b.example -silent',
+      });
+    });
+
+    const prompt = (await screen.findByRole('textbox', {
+      name: /Sandbox command input/i,
+    })) as HTMLTextAreaElement;
+    expect(prompt.value).toBe('subfinder -d a.example -silent\nsubfinder -d b.example -silent');
   });
 });

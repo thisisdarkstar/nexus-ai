@@ -85,7 +85,7 @@ class WorkbenchBridge {
         clientName: parsed.clientName || (projectId === 'default' ? 'Engagement Client' : projectId),
         targetScope: parsed.targetScope || 'Authorized Engagement Scope',
         assessmentType: parsed.assessmentType || 'web',
-        leadTester: parsed.leadTester || 'Nexus Security Workbench',
+        leadTester: parsed.leadTester || 'Bodkin Security Workbench',
         startDate: parsed.startDate || new Date(now).toISOString().slice(0, 10),
         endDate: parsed.endDate || new Date(now).toISOString().slice(0, 10),
         executiveSummary:

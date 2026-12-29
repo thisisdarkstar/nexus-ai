@@ -259,7 +259,7 @@ export function exportExchangesToHar(
     {
       log: {
         version: '1.2',
-        creator: { name: 'Nexus AI', version: '2.0' },
+        creator: { name: 'Bodkin', version: '2.0' },
         entries,
       },
     },

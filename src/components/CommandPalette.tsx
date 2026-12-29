@@ -85,7 +85,7 @@ export default function CommandPalette({
     // Actions
     {
       id: 'action-export-nexus',
-      title: 'Export Engagement (.nexus portable bundle)',
+      title: 'Export Engagement (.bodkin portable bundle)',
       category: 'Engagements',
       icon: Download,
       action: async () => {
@@ -98,14 +98,14 @@ export default function CommandPalette({
     },
     {
       id: 'action-import-nexus',
-      title: 'Import Engagement (.nexus bundle file)',
+      title: 'Import Engagement (.bodkin / .nexus bundle file)',
       category: 'Engagements',
       icon: FolderArchive,
       action: () => {
         onClose();
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.nexus,.json';
+        input.accept = '.bodkin,.nexus,.json';
         input.onchange = async (e) => {
           const file = (e.target as HTMLInputElement).files?.[0];
           if (file) {

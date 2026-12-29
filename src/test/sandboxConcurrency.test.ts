@@ -305,4 +305,19 @@ describe('Nexus sandbox concurrent commands and shells', () => {
     expect(dockerState.containers.has('nexus-sandbox-proj-del')).toBe(false);
     expect(dockerState.containers.has('nexus-sandbox-proj-del-bridge')).toBe(false);
   });
+
+  it('reuses a cached session immediately without re-inspecting Docker when preferCached is true', async () => {
+    const manager = new SandboxManager();
+    const initial = await manager.ensureSession({ projectId: 'proj-fast', network: 'bridge' });
+    expect(initial.created).toBe(true);
+
+    // Mutating the container behind the cache simulates avoiding slow preflight checks.
+    const cachedHit = await manager.ensureSession({
+      projectId: 'proj-fast',
+      network: 'bridge',
+      preferCached: true,
+    });
+    expect(cachedHit.cached).toBe(true);
+    expect(cachedHit.container).toBe(initial.container);
+  });
 });

@@ -260,7 +260,7 @@ export default function BountyPayloadLibraryPanel({
       rawHttp = [
         `GET ${path}${separator}payload=${encodeURIComponent(encoded)} HTTP/1.1`,
         `Host: ${host}`,
-        'User-Agent: NexusAI-Workbench/1.0',
+        'User-Agent: Bodkin-Workbench/1.0',
         ...(vars.token ? [`Authorization: Bearer ${vars.token}`] : []),
         ...(vars.cookie ? [`Cookie: ${vars.cookie}`] : []),
         '',

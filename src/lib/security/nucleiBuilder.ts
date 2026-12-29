@@ -109,7 +109,7 @@ export function buildNucleiTemplateYaml(config: NucleiTemplateConfig): string {
     id: cleanId,
     info: {
       name: config.name.replace(/[\r\n]+/g, ' ').trim() || cleanId,
-      author: config.author.replace(/[\r\n]+/g, ' ').trim() || 'nexus-security',
+      author: config.author.replace(/[\r\n]+/g, ' ').trim() || 'bodkin-security',
       severity: config.severity,
       description: config.description.replace(/[\r\n]+/g, ' ').trim(),
       tags: cleanTags || 'custom',

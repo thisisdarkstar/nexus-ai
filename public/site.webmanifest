@@ -1,7 +1,7 @@
 {
-  "name": "Nexus AI - Security Workbench",
-  "short_name": "Nexus AI",
-  "description": "Local-first AI security engineering, recon, HTTP replay, and VAPT reporting workbench.",
+  "name": "Bodkin - Security Workbench by Darkstar",
+  "short_name": "Bodkin",
+  "description": "Local-first AI security engineering, recon, HTTP replay, and VAPT reporting workbench by Darkstar.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#030712",

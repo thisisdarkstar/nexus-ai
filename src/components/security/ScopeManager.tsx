@@ -505,16 +505,21 @@ export default function ScopeManager({ onSendToAI }: ScopeManagerProps) {
             <button
               className={`${styles.btn} ${styles.btnPrimary}`}
               onClick={() => {
-                const inScopeList = scopeItems
-                  .filter((s) => s.inScope)
-                  .map((s) => {
-                    const typeLabel = SCOPE_TYPE_META[s.type]?.label || s.type;
-                    const stackSuffix = s.techStack?.length ? ` · ${s.techStack.join(', ')}` : '';
-                    return `- ${s.target} [${typeLabel}${stackSuffix}]${s.notes ? ` : ${s.notes}` : ''}`;
-                  })
+                const formatScopeRow = (s: ScopeItem) => {
+                  const typeLabel = SCOPE_TYPE_META[s.type]?.label || s.type;
+                  const stackSuffix = s.techStack?.length ? ` · ${s.techStack.join(', ')}` : '';
+                  return `- ${s.target} [${typeLabel}${stackSuffix}]${s.notes ? ` : ${s.notes}` : ''}`;
+                };
+                const inScopeList = scopeItems.filter((s) => s.inScope).map(formatScopeRow).join('\n');
+                const outOfScopeList = scopeItems
+                  .filter((s) => !s.inScope)
+                  .map(formatScopeRow)
                   .join('\n');
+                const exclusionsSection = outOfScopeList
+                  ? `\n\n### Out-of-Scope Exclusions (DO NOT target or include in commands)\n${outOfScopeList}`
+                  : '';
                 onSendToAI(
-                  `Here is the active engagement target scope:\n\n${inScopeList}\n\nGenerate a prioritized Pentesting & Bug Bounty Attack Plan for these assets.`
+                  `Here is the active engagement target scope:\n\n### Authorized In-Scope Targets\n${inScopeList || '- (No in-scope targets listed yet)'}${exclusionsSection}\n\nGenerate an in-depth, practical **Pentesting & Bug Bounty Attack Plan Runbook** tailored specifically to these assets and tech stacks. Do NOT return a vague high-level summary — format it as an executable guide covering every section below:\n\n1. **Asset Prioritization Table (\`P0\` / \`P1\` / \`P2\`)**: Group every target, explain primary attack surfaces, and note why each is prioritized (treat all priorities as unverified testing hypotheses).\n2. **Phase 1 — Recon & Asset Discovery**: Provide exact, copy-pasteable \`bash\` code blocks (compatible with a Linux sandbox terminal) to build \`domains.txt\` using ONLY in-scope root domains (explicitly filtering out excluded hosts), run passive subdomain enumeration (\`subfinder\`, sorting/deduping), and probe live HTTP services (\`httpx -json\`). Include what to look for and the expected deliverable.\n3. **Phase 2+ — Deep-Dive Testing Workflows**: Tailor step-by-step checks to the actual target types/stacks above (authentication/2FA/password-reset/OAuth/session invalidation; two-account Account A vs. Account B IDOR/BOLA validation table; API authorization & mass assignment; redirect/URL-parser & safe SSRF validation using an attacker-controlled callback host; stored/DOM XSS; business logic table; JS bundle/extension/client review; mobile client checks if present; infra/CORS/header/takeover hygiene).\n4. **Safe Validation & Noise Reduction Rules**: Note intentional product behavior vs. real vulnerabilities, avoid probing internal networks/cloud metadata/real customer data, and remind me to verify program rules/rate limits before active testing.\n5. **Recommended Execution Order Table**: Ordered steps with activity and priority (\`P0\`/\`P1\`/\`P2\`).\n6. **Triage Priority Guide & Bug Bounty Report Template**: Suggested severity tiers by demonstrated impact plus a clean copyable finding template.\n7. **Top 3 Starting Points**: Concrete first actions for maximum impact rather than blind scanning.`
                 );
               }}
             >

@@ -296,7 +296,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
           const allApplied = [...rewrittenReq.appliedRules, ...rewrittenResp.appliedRules];
           const finalHeaders: Record<string, string> = { ...rewrittenResp.headers };
           if (allApplied.length > 0) {
-            finalHeaders['x-nexus-rewritten-by'] = allApplied.join(', ');
+            finalHeaders['x-bodkin-rewritten-by'] = allApplied.join(', ');
           }
           setResponse({
             status: rewrittenResp.status,
@@ -380,7 +380,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
                 method: parsed.method,
                 reason: dispatchRes.error || 'Standard web browsers restrict unauthorized cross-origin HTTP tampering.',
                 solutions: [
-                  'Run Nexus AI via npm run dev (auto-connects Companion Runner) or run "node companion/nexus-runner/server.mjs" manually and connect above.',
+                  'Run Bodkin via npm run dev (auto-connects Companion Runner) or run "node companion/nexus-runner/server.mjs" manually and connect above.',
                   'Click "Code Exporters" tab -> Copy as cURL or Python script for raw terminal execution.',
                   'Use the Python Sandbox tab to run custom request scripts via WebAssembly.',
                 ],

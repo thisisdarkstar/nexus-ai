@@ -260,7 +260,7 @@ export class SecurityContextBuilder {
 
     // P0 - Ground truth & strict epistemic boundary (always included)
     const headerLines = [
-      `=== NEXUS AI ENGAGEMENT TELEMETRY (${snapshot.engagementName}) ===`,
+      `=== BODKIN ENGAGEMENT TELEMETRY (${snapshot.engagementName}) ===`,
       `Active Module: ${tabMeta.name} (${snapshot.activeTab})`,
       `Authorized Scope Targets (${snapshot.scopeIn.length}): ${scopeInList}`,
       `Excluded Targets (${snapshot.scopeExcluded.length}): ${scopeExList}`,

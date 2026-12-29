@@ -64,7 +64,7 @@ export function useExtensionBridgeSync(enabled = true) {
           toast(
             res.ok ? 'info' : 'warning',
             res.ok
-              ? 'No pending pushes in extension inbox. Click "Push to Nexus AI" inside BountyChecklist first.'
+              ? 'No pending pushes in extension inbox. Click "Push to Bodkin" inside BountyChecklist first.'
               : res.error || 'Companion Runner offline. Use JSON import or start nexus-runner.'
           );
         }

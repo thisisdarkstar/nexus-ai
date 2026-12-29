@@ -321,7 +321,7 @@ export const QUICK_FUZZ_PRESETS: Record<string, { label: string; payloads: strin
       '"><img src=x onerror=alert(1)>',
       "'-alert(1)-'",
       '<svg/onload=alert(1)>',
-      'nexus-xss-probe-91827',
+      'bodkin-xss-probe-91827',
     ],
   },
   ssrf: {

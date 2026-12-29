@@ -20,7 +20,7 @@ interface DetectionStudioProps {
 const SAMPLE_YARA = `rule Detect_Suspicious_PowerShell_WebClient {
     meta:
         description = "Detects hidden PowerShell download cradles attempting C2 execution"
-        author = "Nexus Security AI"
+        author = "Bodkin Security"
         date = "2026-08-20"
         severity = "High"
         reference = "MITRE ATT&CK T1059.001"
@@ -45,7 +45,7 @@ status: test
 description: Detects execution of PowerShell with base64 encoded command parameters
 references:
     - https://attack.mitre.org/techniques/T1059/001/
-author: Nexus Security AI
+author: Bodkin Security
 date: 2026/08/20
 logsource:
     category: process_creation

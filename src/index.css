@@ -514,20 +514,55 @@ select option {
   background: rgba(128, 128, 128, 0.5);
 }
 
-.code-action-bar {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  z-index: 5;
-  opacity: 0;
-  transition: opacity 0.2s ease;
+.code-block-wrapper {
+  margin: 1em 0;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.6);
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
-.message-body pre:hover .code-action-bar {
-  opacity: 1;
+[data-theme='light'] .code-block-wrapper {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.message-body .code-block-wrapper pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 14px;
+}
+
+.code-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border-bottom: 1px solid var(--wa-8, rgba(255, 255, 255, 0.08));
+}
+
+.code-lang-label {
+  font-family: 'Consolas', monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  user-select: none;
+}
+
+.code-action-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .code-action-btn {
@@ -535,14 +570,15 @@ select option {
   border: 1px solid var(--wa-15);
   color: var(--text-secondary);
   border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 0.72rem;
+  padding: 3px 7px;
+  font-size: 0.69rem;
   font-family: var(--font-display);
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
   backdrop-filter: blur(8px);
 }
 

@@ -155,7 +155,7 @@ function buildHttpSeedForWorkspace(ws: BountyChecklistWorkspaceRaw): string | nu
   const lines = [
     `GET ${pathAndQuery} HTTP/1.1`,
     `Host: ${host || targetRaw}`,
-    'User-Agent: NexusAI-Workbench/1.0 (Authorized Security Assessment)',
+    'User-Agent: Bodkin-Workbench/1.0 (Authorized Security Assessment)',
     'Accept: application/json, text/html, */*',
   ];
 

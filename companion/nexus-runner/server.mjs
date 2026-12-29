@@ -703,7 +703,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
-        await sandbox.ensureSession({ projectId: sessionId, network: body.network });
+        await sandbox.ensureSession({
+          projectId: sessionId,
+          network: body.network,
+          preferCached: true,
+        });
       } catch (err) {
         sendJson(
           res,

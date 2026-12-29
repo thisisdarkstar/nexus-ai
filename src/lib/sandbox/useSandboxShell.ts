@@ -190,10 +190,14 @@ export function useSandboxShellController() {
   }, [appendEntry]);
 
   const runCommand = useCallback(
-    async (rawCommand: string): Promise<SandboxExecResult | null> => {
+    async (
+      rawCommand: string,
+      options: { network?: 'none' | 'bridge' } = {}
+    ): Promise<SandboxExecResult | null> => {
       const command = rawCommand.trim();
       if (!command) return null;
 
+      const targetNetwork = options.network ?? networkRef.current;
       const projectId = getActiveProjectId();
       const jobId = nextId();
       const controller = new AbortController();
@@ -218,7 +222,7 @@ export function useSandboxShellController() {
         try {
           result = await runnerClient.sandboxExec(projectId, command, {
             timeoutMs: INTERACTIVE_COMMAND_TIMEOUT_MS,
-            network: networkRef.current,
+            network: targetNetwork,
             signal: controller.signal,
             onRunId: (runId) => {
               runtime.runId = runId;

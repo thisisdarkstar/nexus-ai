@@ -516,7 +516,7 @@ Please provide:
         {/* Left: Endpoint List & Filters */}
         <div className={styles.endpointListPanel}>
           <div className={styles.filterRow}>
-            <div style={{ position: 'relative', flex: 1 }}>
+            <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 0 }}>
               <input
                 className={styles.searchBox}
                 placeholder="Search endpoints by path or summary..."

@@ -58,7 +58,7 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
       }
       if (res.syncedCount === 0) {
         setPullError(
-          'No queued extension pushes found. Click "Push to Nexus AI" inside BountyChecklist first, or drop your exported file below.'
+          'No queued extension pushes found. Click "Push to Bodkin" inside BountyChecklist first, or drop your exported file below.'
         );
         return;
       }

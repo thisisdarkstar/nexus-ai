@@ -339,7 +339,7 @@ export async function exportEngagementBundle(
   const a = document.createElement('a');
   const safeName = bundle.project.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
   a.href = url;
-  a.download = `engagement-${safeName}-${new Date().toISOString().slice(0, 10)}.nexus`;
+  a.download = `engagement-${safeName}-${new Date().toISOString().slice(0, 10)}.bodkin`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -358,7 +358,7 @@ export async function restoreEngagementBundleObject(bundle: NexusEngagementBundl
   scopeCount: number;
 }> {
   if (!bundle.project || !bundle.project.id || !bundle.project.name) {
-    throw new Error('Invalid .nexus bundle: Missing project metadata.');
+    throw new Error('Invalid .bodkin bundle: Missing project metadata.');
   }
 
   await db.saveProject(bundle.project);
@@ -553,7 +553,7 @@ export async function exportAllEngagementsArchive(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `nexus-all-engagements-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `bodkin-all-engagements-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

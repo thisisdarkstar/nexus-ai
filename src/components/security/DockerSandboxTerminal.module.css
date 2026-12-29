@@ -56,10 +56,50 @@
 
 /* Startup banner styled like shell MOTD output, not a hero card */
 .banner {
-  margin-bottom: 12px;
-  padding-left: 10px;
-  border-left: 2px solid rgba(16, 185, 129, 0.45);
+  margin-bottom: 14px;
+  padding: 6px 0 8px 12px;
+  border-left: 2px solid rgba(16, 185, 129, 0.55);
   color: var(--text-secondary, #94a3b8);
+}
+
+.asciiBanner {
+  margin: 0 0 6px;
+  padding: 0;
+  font-family: inherit;
+  font-size: 0.64rem;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  white-space: pre;
+  overflow-x: auto;
+  background: linear-gradient(90deg, #34d399 0%, #22d3ee 55%, #818cf8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  user-select: none;
+}
+
+.bannerByline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.bannerBrand {
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+.bannerSep {
+  color: var(--text-muted, #64748b);
+}
+
+.bannerAuthor {
+  color: #7dd3fc;
+  font-weight: 600;
 }
 
 .bannerTitle {
@@ -239,6 +279,118 @@
   background: linear-gradient(90deg, transparent, var(--wa-10, rgba(255, 255, 255, 0.1)), transparent);
 }
 
+.networkNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fde68a;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.noticeDismiss {
+  background: transparent;
+  border: none;
+  color: #fbbf24;
+  font-size: 0.95rem;
+  cursor: pointer;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.queuePanel {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(11, 18, 32, 0.96);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  z-index: 2;
+}
+
+.queueList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 128px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.queueHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #7dd3fc;
+}
+
+.queueClearBtn {
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 0.66rem;
+  cursor: pointer;
+}
+
+.queueClearBtn:hover {
+  background: rgba(248, 113, 113, 0.2);
+}
+
+.queueItemActive,
+.queueItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.73rem;
+  min-width: 0;
+}
+
+.queueBadgeRunning,
+.queueBadgeNext {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.queueBadgeRunning {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.queueBadgeNext {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.queueCmd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary, #e2e8f0);
+}
+
 /* Inline prompt line inside the scrollback */
 .promptLine {
   display: flex;
@@ -266,8 +418,12 @@
   color: var(--text-primary, #f8fafc);
   caret-color: var(--accent-color, #10b981);
   font: inherit;
-  line-height: inherit;
-  height: 1.55em;
+  line-height: 1.55;
+  min-height: 1.55em;
+  resize: none;
+  overflow-x: auto;
+  overflow-y: auto;
+  white-space: pre;
 }
 
 /* Override the app-wide input focus ring: in a terminal the caret is the focus indicator. */

@@ -65,7 +65,7 @@ const SAMPLE_NUCLEI_PRESET: Required<Pick<NucleiPreset, 'templateId' | 'name' | 
 } = {
   templateId: 'custom-auth-bypass-check',
   name: 'Unauthorized Administrative Endpoint Exposure',
-  author: 'nexus-security',
+  author: 'bodkin-security',
   severity: 'high',
   tags: 'cve,exposure,auth-bypass,admin',
   description:

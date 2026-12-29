@@ -11,7 +11,7 @@ import DockerSandboxTerminal from '../components/security/DockerSandboxTerminal'
 import SandboxTerminal from '../components/security/SandboxTerminal';
 import FloatingDock from '../components/workbench/FloatingDock';
 import { runnerClient } from '../services/companion/RunnerClient';
-import { useSandboxShell } from '../lib/sandbox/SandboxExecutionContext';
+import { SandboxExecutionProvider, useSandboxShell } from '../lib/sandbox/SandboxExecutionContext';
 import { eventBus } from '../core/bus/EventBus';
 import { DEFAULT_PROJECT_ID, setActiveProjectId } from '../core/storage/projectStorage';
 
@@ -28,7 +28,7 @@ describe('Docker sandbox shell UI', () => {
     expect(screen.getByText(/Isolated Docker\/Podman Shell/i)).toBeTruthy();
     expect(screen.getByText(/read-only rootfs · cap-drop ALL/i)).toBeTruthy();
     // Prompt is inline inside the console, not a separate form bar with Run button
-    expect(screen.getByText(/sandbox@nexus:~\$/i)).toBeTruthy();
+    expect(screen.getByText(/sandbox@bodkin:~\$/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Run$/i })).toBeNull();
 
     const input = (await screen.findByLabelText(/Sandbox command input/i)) as HTMLInputElement;
@@ -343,5 +343,200 @@ describe('Docker sandbox shell UI', () => {
       expect.objectContaining({ timeoutMs: 3_600_000 })
     );
     expect(result.current.isRunning).toBe(false);
+  });
+
+  it('preserves pasted multi-line commands, executes them sequentially on Enter, and keeps heredocs intact', async () => {
+    runnerClient.setConfig({ baseUrl: 'http://127.0.0.1:8787', token: 'tok-test' });
+    vi.spyOn(runnerClient, 'ensureAutoConfigured').mockResolvedValue(true);
+    vi.spyOn(runnerClient, 'sandboxCreateSession').mockResolvedValue({
+      ok: true,
+      status: 'ok',
+      session: {
+        sessionId: 'default',
+        container: 'nexus-sandbox-default',
+        volume: 'nexus-workspace-default',
+        image: 'nexus-sandbox:latest',
+        network: 'none',
+        workspace: '/workspace',
+      },
+    });
+    const executed: string[] = [];
+    vi.spyOn(runnerClient, 'sandboxExec').mockImplementation(async (_projectId, cmd) => {
+      executed.push(cmd);
+      return {
+        ok: true,
+        status: 'ok',
+        runId: `run-${executed.length}`,
+        stdout: `${cmd}\n`,
+        stderr: '',
+        exitCode: 0,
+        durationMs: 5,
+      };
+    });
+
+    render(<DockerSandboxTerminal />);
+    const input = screen.getByLabelText(/Sandbox command input/i) as HTMLTextAreaElement;
+
+    const multi = [
+      'subfinder -d a.example -silent',
+      'subfinder -d b.example -silent',
+      "cat > domains.txt <<'EOF'",
+      'a.example',
+      'b.example',
+      'EOF',
+    ].join('\n');
+
+    fireEvent.change(input, { target: { value: multi } });
+    expect(input.value).toContain('\n');
+    expect(executed).toHaveLength(0);
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(executed).toEqual([
+        'subfinder -d a.example -silent',
+        'subfinder -d b.example -silent',
+        "cat > domains.txt <<'EOF'\na.example\nb.example\nEOF",
+      ]);
+    });
+  });
+
+  it('displays the live command queue while sequential lines execute and allows clearing pending items', async () => {
+    runnerClient.setConfig({ baseUrl: 'http://127.0.0.1:8787', token: 'tok-test' });
+    vi.spyOn(runnerClient, 'ensureAutoConfigured').mockResolvedValue(true);
+    vi.spyOn(runnerClient, 'sandboxCreateSession').mockResolvedValue({
+      ok: true,
+      status: 'ok',
+      session: {
+        sessionId: 'default',
+        container: 'nexus-sandbox-default',
+        volume: 'nexus-workspace-default',
+        image: 'nexus-sandbox:latest',
+        network: 'none',
+        workspace: '/workspace',
+      },
+    });
+    const resolvers: Array<() => void> = [];
+    const executed: string[] = [];
+    vi.spyOn(runnerClient, 'sandboxExec').mockImplementation(
+      (_projectId, cmd) =>
+        new Promise((resolve) => {
+          executed.push(cmd);
+          resolvers.push(() =>
+            resolve({
+              ok: true,
+              status: 'ok',
+              runId: `run-${executed.length}`,
+              stdout: '',
+              stderr: '',
+              exitCode: 0,
+              durationMs: 12,
+            })
+          );
+        })
+    );
+
+    render(<DockerSandboxTerminal network="none" />);
+    expect(screen.getByLabelText(/Bodkin banner/i)).toBeTruthy();
+    expect(screen.getByText(/by Darkstar/i)).toBeTruthy();
+    const input = screen.getByLabelText(/Sandbox command input/i) as HTMLTextAreaElement;
+    fireEvent.change(input, {
+      target: {
+        value: 'subfinder -d one.example -silent\nsubfinder -d two.example -silent\nsubfinder -d three.example -silent',
+      },
+    });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      const queue = screen.getByRole('region', { name: /Command execution queue/i });
+      expect(queue).toBeTruthy();
+      expect(queue.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByText(/Command Queue \(2 waiting\)/i)).toBeTruthy();
+      expect(screen.getByText(/Outbound network is disabled/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear Queue/i }));
+    await act(async () => {
+      resolvers[0]?.();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: /Command execution queue/i })).toBeNull();
+    });
+    expect(executed).toEqual(['subfinder -d one.example -silent']);
+  });
+
+  it('switches an already-connected isolated session to bridge immediately when toggled and clears the warning', async () => {
+    runnerClient.setConfig({ baseUrl: 'http://127.0.0.1:8787', token: 'tok-test' });
+    vi.spyOn(runnerClient, 'ensureAutoConfigured').mockResolvedValue(true);
+    const createSpy = vi
+      .spyOn(runnerClient, 'sandboxCreateSession')
+      .mockImplementation(async (_projectId, options) => {
+        const net = options?.network === 'bridge' ? 'bridge' : 'none';
+        return {
+          ok: true,
+          status: 'ok',
+          session: {
+            sessionId: 'default',
+            container: net === 'bridge' ? 'nexus-sandbox-default-bridge' : 'nexus-sandbox-default',
+            volume: 'nexus-workspace-default',
+            image: 'nexus-sandbox:latest',
+            network: net,
+            workspace: '/workspace',
+          },
+        };
+      });
+    const execSpy = vi.spyOn(runnerClient, 'sandboxExec').mockResolvedValue({
+      ok: true,
+      status: 'ok',
+      runId: 'run-switch',
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 10,
+    });
+
+    render(
+      <SandboxExecutionProvider projectId="default">
+        <FloatingDock />
+      </SandboxExecutionProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Open quick tools/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Open Terminal/i }));
+
+    const input = (await screen.findByLabelText(/Sandbox command input/i)) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'subfinder -d example.com -silent' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Outbound network is disabled/i)).toBeTruthy();
+    });
+    expect(execSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      'subfinder -d example.com -silent',
+      expect.objectContaining({ network: 'none' })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Outbound network: isolated/i }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenLastCalledWith(expect.any(String), {
+        autoStartDaemon: true,
+        network: 'bridge',
+      });
+      expect(screen.getByText(/Docker sandbox ready · .*network: bridge/i)).toBeTruthy();
+      expect(screen.queryByText(/Outbound network is disabled/i)).toBeNull();
+    });
+
+    fireEvent.change(input, { target: { value: 'subfinder -d example.com -silent' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(execSpy).toHaveBeenLastCalledWith(
+        expect.any(String),
+        'subfinder -d example.com -silent',
+        expect.objectContaining({ network: 'bridge' })
+      );
+    });
   });
 });

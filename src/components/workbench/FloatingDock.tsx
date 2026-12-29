@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { Brain, Copy, Globe, Minus, Plus, Square, SquareTerminal, X } from 'lucide-react';
 import { eventBus } from '../../core/bus/EventBus';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { useSandboxShell } from '../../lib/sandbox/SandboxExecutionContext';
 import styles from './FloatingDock.module.css';
 
 const DockerSandboxTerminal = lazy(() => import('../security/DockerSandboxTerminal'));
@@ -117,11 +118,14 @@ function getInitialTerminalRect(): TerminalRect {
 export default function FloatingDock({ onSendToAI }: FloatingDockProps) {
   const [expanded, setExpanded] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [pendingTerminalDraft, setPendingTerminalDraft] = useState<{ text: string; seq: number } | null>(null);
+  const draftSeqRef = useRef(0);
   const [hasMountedTerminal, setHasMountedTerminal] = useState(false);
   const [termMaximized, setTermMaximized] = useState(false);
   const [allowNetwork, setAllowNetwork] = useState(false);
   const [dockPos, setDockPos] = useState<Point>(getInitialDockPos);
   const [termRect, setTermRect] = useState<TerminalRect>(getInitialTerminalRect);
+  const shell = useSandboxShell();
 
   const dockRef = useRef<HTMLDivElement>(null);
   const dockDragRef = useRef<{
@@ -263,11 +267,15 @@ export default function FloatingDock({ onSendToAI }: FloatingDockProps) {
     };
   }, [expanded]);
 
-  // Let workbench buttons (Recon Hub "Open Shell", Sandbox tab) open this persisted window.
+  // Let workbench buttons (Recon Hub "Open Shell", Sandbox tab, Chat ">_ Terminal") open this persisted window.
   useEffect(() => {
-    return eventBus.subscribe('terminal:open', () => {
+    return eventBus.subscribe('terminal:open', (payload) => {
       setExpanded(false);
       setHasMountedTerminal(true);
+      if (payload && typeof payload === 'object' && payload.command) {
+        draftSeqRef.current += 1;
+        setPendingTerminalDraft({ text: payload.command, seq: draftSeqRef.current });
+      }
       setTerminalOpen(true);
     });
   }, []);
@@ -286,6 +294,15 @@ export default function FloatingDock({ onSendToAI }: FloatingDockProps) {
   const closeTerminal = useCallback(() => {
     setTerminalOpen(false);
   }, []);
+
+  const toggleNetwork = useCallback(() => {
+    const nextAllow = !allowNetwork;
+    const nextNetwork = nextAllow ? 'bridge' : 'none';
+    setAllowNetwork(nextAllow);
+    if (shell.connection === 'ready' && shell.session?.network !== nextNetwork) {
+      void shell.connect({ network: nextNetwork });
+    }
+  }, [allowNetwork, shell]);
 
   const toggleTerminalMaximize = useCallback(() => {
     if (!termMaximized) {
@@ -414,13 +431,13 @@ export default function FloatingDock({ onSendToAI }: FloatingDockProps) {
             <button
               type="button"
               className={`${styles.netToggle} ${allowNetwork ? styles.netToggleOn : ''}`}
-              onClick={() => setAllowNetwork((prev) => !prev)}
+              onClick={toggleNetwork}
               aria-label={`Outbound network: ${allowNetwork ? 'bridge' : 'isolated'}`}
               aria-pressed={allowNetwork}
               title={
                 allowNetwork
-                  ? 'Outbound network: bridge (enabled for new containers). Click to isolate.'
-                  : 'Outbound network off (--network none). Click to enable bridge networking for new containers.'
+                  ? 'Outbound network: bridge. Click to switch to isolated (--network none).'
+                  : 'Outbound network off (--network none). Click to switch to bridge.'
               }
             >
               <Globe size={12} />
@@ -463,6 +480,7 @@ export default function FloatingDock({ onSendToAI }: FloatingDockProps) {
               <DockerSandboxTerminal
                 network={allowNetwork ? 'bridge' : 'none'}
                 isActive={terminalOpen}
+                initialDraft={pendingTerminalDraft}
                 onSendToAI={onSendToAI}
               />
             </Suspense>

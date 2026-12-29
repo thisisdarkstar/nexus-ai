@@ -304,6 +304,7 @@ export default function CopilotDrawer({
     handleSttToggle,
     handleSpeakMessage,
     handleSwitchBranch,
+    handleDeleteMessage,
     cancelQueue,
   } = useChatEngine({
     currentChatId,
@@ -833,10 +834,10 @@ export default function CopilotDrawer({
             {messages.length === 0 ? (
               <div className={styles.welcomeState}>
                 <div className={styles.welcomeIconWrapper}>
-                  <NexusLogo size={22} variant="mark" title="Nexus Security Copilot" />
+                  <NexusLogo size={22} variant="mark" title="Bodkin Security Copilot" />
                 </div>
                 <div>
-                  <h3 className={styles.welcomeTitle}>Nexus Security Copilot</h3>
+                  <h3 className={styles.welcomeTitle}>Bodkin Security Copilot</h3>
                   <p className={styles.welcomeDesc}>
                     Context-aware triage, scope verification, PoC crafting, and safe remediation.
                   </p>
@@ -911,6 +912,7 @@ export default function CopilotDrawer({
                         onRegenerate={handleRegenerate}
                         onEdit={handleEditMessage}
                         onSwitchBranch={handleSwitchBranch}
+                        onDeleteMessage={handleDeleteMessage}
                         availableModels={availableModels}
                         settings={settings}
                       />

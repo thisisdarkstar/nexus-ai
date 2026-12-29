@@ -17,10 +17,13 @@ import {
   Square,
   Zap,
   BookOpen,
+  BookmarkPlus,
   FileText,
+  Trash2,
   X,
 } from 'lucide-react';
 import { eventBus } from '../../core/bus/EventBus';
+import { enhanceCodeBlocks } from '../../lib/codeBlockActions';
 import { renderMarkdown } from '../../lib/markdown';
 import { escapeHtml } from '../../lib/sanitize';
 import ActionCard, { type ActionCardData } from './ActionCard';
@@ -126,11 +129,6 @@ function extractActionCards(content: string): ActionCardData[] {
   return cards;
 }
 
-const COPY_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
-const CHECK_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
-
 interface MessageItemProps {
   msg: Message;
   i: number;
@@ -139,83 +137,13 @@ interface MessageItemProps {
   onEdit: (index: number) => void;
   onRegenerate: (index: number, provider?: string | null, modelId?: string | null) => void;
   onSwitchBranch: (messageIndex: number, direction: 'prev' | 'next') => void;
+  onDeleteMessage?: (messageIndex: number) => void;
   onCopy: (text: string, index: number) => void;
   copiedIndex: number | null;
   onSpeak: (text: string, index: number) => void;
   isSpeaking: boolean;
   availableModels: AvailableModel[];
   settings: Settings;
-}
-
-function injectActionButtons(el: HTMLElement) {
-  el.querySelectorAll('pre').forEach((pre) => {
-    if (pre.querySelector('.code-action-bar')) return;
-    const bar = document.createElement('div');
-    bar.className = 'code-action-bar';
-
-    const getCode = () => pre.querySelector('code')?.innerText || '';
-
-    // Sandbox button
-    const sandBtn = document.createElement('button');
-    sandBtn.className = 'code-action-btn';
-    sandBtn.innerHTML = '🐍 Sandbox';
-    sandBtn.title = 'Execute in isolated Pyodide Wasm sandbox';
-    sandBtn.onclick = (e) => {
-      e.stopPropagation();
-      eventBus.publish('open-security', { tab: 'sandbox', code: getCode() });
-    };
-    bar.appendChild(sandBtn);
-
-    // Audit button
-    const auditBtn = document.createElement('button');
-    auditBtn.className = 'code-action-btn';
-    auditBtn.innerHTML = '🛡️ Audit';
-    auditBtn.title = 'Inspect in SAST Code Auditor';
-    auditBtn.onclick = (e) => {
-      e.stopPropagation();
-      eventBus.publish('open-security', { tab: 'auditor', code: getCode() });
-    };
-    bar.appendChild(auditBtn);
-
-    // Decode button
-    const decBtn = document.createElement('button');
-    decBtn.className = 'code-action-btn';
-    decBtn.innerHTML = '🔄 Decode';
-    decBtn.title = 'Inspect in Decoders & JWT Hub';
-    decBtn.onclick = (e) => {
-      e.stopPropagation();
-      eventBus.publish('open-security', { tab: 'decoders', input: getCode() });
-    };
-    bar.appendChild(decBtn);
-
-    // Report button
-    const repBtn = document.createElement('button');
-    repBtn.className = 'code-action-btn';
-    repBtn.innerHTML = '📑 Report';
-    repBtn.title = 'Open in VAPT Report Studio';
-    repBtn.onclick = (e) => {
-      e.stopPropagation();
-      eventBus.publish('open-security', { tab: 'reports', code: getCode() });
-    };
-    bar.appendChild(repBtn);
-
-    // Copy button
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'code-action-btn code-copy-btn';
-    copyBtn.innerHTML = `${COPY_SVG} Copy`;
-    copyBtn.onclick = (e) => {
-      e.stopPropagation();
-      navigator.clipboard.writeText(getCode());
-      copyBtn.innerHTML = `${CHECK_SVG} Copied`;
-      setTimeout(() => {
-        copyBtn.innerHTML = `${COPY_SVG} Copy`;
-      }, 2000);
-    };
-    bar.appendChild(copyBtn);
-
-    pre.style.position = 'relative';
-    pre.appendChild(bar);
-  });
 }
 
 export default memo(function MessageItem({
@@ -226,6 +154,7 @@ export default memo(function MessageItem({
   onEdit,
   onRegenerate,
   onSwitchBranch,
+  onDeleteMessage,
   onCopy,
   copiedIndex,
   onSpeak,
@@ -238,18 +167,19 @@ export default memo(function MessageItem({
   const [showRetryMenu, setShowRetryMenu] = useState(false);
   const [selectedCitation, setSelectedCitation] = useState<CitationSource | null>(null);
   const [copiedExcerpt, setCopiedExcerpt] = useState(false);
+  const [savedToNotes, setSavedToNotes] = useState(false);
 
   useEffect(() => {
     if (showRaw || !bodyRef.current) return;
     requestAnimationFrame(() => {
-      if (bodyRef.current) injectActionButtons(bodyRef.current);
+      if (bodyRef.current) enhanceCodeBlocks(bodyRef.current);
     });
   }, [msg.content, showRaw]);
 
   useEffect(() => {
     if (!bodyRef.current || showRaw) return;
     const observer = new MutationObserver(() => {
-      if (bodyRef.current) injectActionButtons(bodyRef.current);
+      if (bodyRef.current) enhanceCodeBlocks(bodyRef.current);
     });
     if (bodyRef.current) {
       observer.observe(bodyRef.current, { childList: true, subtree: true });
@@ -305,13 +235,30 @@ export default memo(function MessageItem({
               <span>Generation failed</span>
             </div>
             <div className={styles.errorMessage}>{msg.content}</div>
-            <button
-              onClick={() => onRegenerate(i)}
-              className={styles.errorRetryBtn}
-              title="Retry generation"
-            >
-              <RotateCw size={13} /> Retry
-            </button>
+            <div className={styles.errorActions}>
+              <button
+                onClick={() => onRegenerate(i)}
+                className={styles.errorRetryBtn}
+                title="Retry generation"
+              >
+                <RotateCw size={13} /> Retry
+              </button>
+              {onDeleteMessage && !isGenerating && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteMessage(i)}
+                  className={styles.errorDismissBtn}
+                  title={
+                    msg.branches && msg.branches.length > 0
+                      ? 'Remove this failed response branch'
+                      : 'Remove failed response'
+                  }
+                  aria-label="Remove failed response"
+                >
+                  <Trash2 size={13} /> Remove
+                </button>
+              )}
+            </div>
           </div>
         ) : isCancelled && !msg.content ? (
           <div className={styles.cancelledContent}>
@@ -320,13 +267,26 @@ export default memo(function MessageItem({
               <span>Prompt cancelled</span>
             </div>
             <div className={styles.cancelledMessage}>Generation was stopped by user.</div>
-            <button
-              onClick={() => onRegenerate(i)}
-              className={styles.cancelledRetryBtn}
-              title="Retry generation"
-            >
-              <RotateCw size={12} /> Retry Prompt
-            </button>
+            <div className={styles.errorActions}>
+              <button
+                onClick={() => onRegenerate(i)}
+                className={styles.cancelledRetryBtn}
+                title="Retry generation"
+              >
+                <RotateCw size={12} /> Retry Prompt
+              </button>
+              {onDeleteMessage && !isGenerating && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteMessage(i)}
+                  className={styles.errorDismissBtn}
+                  title="Remove cancelled response"
+                  aria-label="Remove cancelled response"
+                >
+                  <Trash2 size={12} /> Remove
+                </button>
+              )}
+            </div>
           </div>
         ) : !isUser && msg.content && showRaw ? (
           <pre className={`message-body ${styles.rawContent}`}>{msg.content}</pre>
@@ -484,6 +444,29 @@ export default memo(function MessageItem({
 
           {!isUser && !isGenerating && (
             <button
+              type="button"
+              onClick={() => {
+                eventBus.publish('notemap:save-note', { content: parsed.content || msg.content });
+                setSavedToNotes(true);
+                setTimeout(() => setSavedToNotes(false), 2000);
+              }}
+              className={styles.actionBtn}
+              title="Save response as a new Markdown note in Notes & Attack Mindmap"
+            >
+              {savedToNotes ? (
+                <>
+                  <Check size={14} color="#10b981" /> Saved
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus size={14} /> Save to Notes
+                </>
+              )}
+            </button>
+          )}
+
+          {!isUser && !isGenerating && (
+            <button
               onClick={() => setShowRaw((s) => !s)}
               className={showRaw ? styles.rawToggleActive : styles.rawToggle}
               title={showRaw ? 'Show rendered' : 'Show raw markdown'}
@@ -552,6 +535,17 @@ export default memo(function MessageItem({
           >
             <ChevronRight size={14} />
           </button>
+          {onDeleteMessage && !isGenerating && (
+            <button
+              type="button"
+              className={`${styles.branchBtn} ${styles.branchDeleteBtn}`}
+              onClick={() => onDeleteMessage(i)}
+              title="Remove current response branch"
+              aria-label="Remove current response branch"
+            >
+              <Trash2 size={12} />
+            </button>
+          )}
         </div>
       )}
 

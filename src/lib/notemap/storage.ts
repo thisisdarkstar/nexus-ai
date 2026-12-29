@@ -127,6 +127,34 @@ export function createStarterDocument(title = 'Attack Surface & Notes'): NoteMap
   };
 }
 
+export function deriveNoteTitleFromMarkdown(content: string): string {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  let inFence = false;
+  let fallback = '';
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed) continue;
+
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const cleaned = headingMatch[1].replace(/[*_`~]/g, '').trim();
+      if (cleaned) return cleaned.slice(0, 64);
+    }
+
+    if (!fallback) {
+      const cleaned = trimmed.replace(/^[-*+]\s+/, '').replace(/[*_`~]/g, '').trim();
+      if (cleaned) fallback = cleaned;
+    }
+  }
+
+  return fallback ? fallback.slice(0, 64) : 'Copilot Note';
+}
+
 export function createBlankDocument(mode: NoteMapDocument['mode'] = 'note', title?: string): NoteMapDocument {
   const rootId = createNodeId();
   return {

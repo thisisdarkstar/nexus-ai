@@ -77,7 +77,7 @@ export default function DataPersistenceSection({
       toast(
         granted ? 'success' : 'info',
         granted
-          ? 'Browser marked Nexus AI IndexedDB storage as persistent.'
+          ? 'Browser marked Bodkin IndexedDB storage as persistent.'
           : 'Browser deferred persistent quota (keep Companion Disk Vault enabled as your durable disk backup).'
       );
     } catch {
@@ -89,7 +89,7 @@ export default function DataPersistenceSection({
     setBusy(true);
     try {
       await exportEngagementBundle(currentProjectId, { redactSecrets: readRedactPref() });
-      toast('success', 'Exported active engagement (.nexus bundle).');
+      toast('success', 'Exported active engagement (.bodkin bundle).');
     } catch (err) {
       toast('error', err instanceof Error ? err.message : 'Project export failed.');
     } finally {
@@ -269,7 +269,7 @@ export default function DataPersistenceSection({
           className={styles.dataBtn}
           title="Export active engagement (scope, findings, report, checklists, HTTP history, notes & chats)"
         >
-          <Download size={15} /> Export Active Project (.nexus)
+          <Download size={15} /> Export Active Project (.bodkin)
         </button>
 
         <button
@@ -286,7 +286,7 @@ export default function DataPersistenceSection({
           type="file"
           ref={importInputRef}
           onChange={(e) => void handleImportFile(e)}
-          accept=".nexus,.json"
+          accept=".bodkin,.nexus,.json"
           style={{ display: 'none' }}
         />
         <button
@@ -294,7 +294,7 @@ export default function DataPersistenceSection({
           disabled={busy}
           onClick={() => importInputRef.current?.click()}
           className={styles.dataBtn}
-          title="Import a .nexus project file, full multi-project archive, or legacy backup"
+          title="Import a .bodkin / .nexus project file, full multi-project archive, or legacy backup"
         >
           <Upload size={15} /> Import Project / Archive
         </button>

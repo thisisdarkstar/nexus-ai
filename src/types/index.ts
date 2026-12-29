@@ -202,6 +202,7 @@ export interface ChatEngineReturn {
   handleSpeakMessage: (text: string, index: number) => void;
   handleRegenerateTitle: (messages: Message[], targetChatId?: string) => void;
   handleSwitchBranch: (messageIndex: number, direction: 'prev' | 'next') => void;
+  handleDeleteMessage: (messageIndex: number) => void;
   handleUndo: () => void;
   handleRedo: () => void;
   canUndo: boolean;

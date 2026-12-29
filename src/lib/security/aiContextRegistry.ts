@@ -42,7 +42,7 @@ const CONTEXT_GUIDANCE: Record<SecurityTab, string> = {
 /** One canonical prompt prefix for the canvas Ask AI button and copilot quick chips. */
 export function getAskAiContext(tab: SecurityTab): string {
   const meta = SECURITY_TAB_META[tab];
-  return `I am currently using the **${meta.name}** module in the Nexus Security Workbench.\n\n${CONTEXT_GUIDANCE[tab]}`;
+  return `I am currently using the **${meta.name}** module in the Bodkin Security Workbench.\n\n${CONTEXT_GUIDANCE[tab]}`;
 }
 
 export function getQuickPromptContext(tab: SecurityTab, suggestion: string): string {

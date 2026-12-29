@@ -285,7 +285,7 @@ export default function HttpRightPane({
                 type="button"
                 className={styles.btn}
                 onClick={() => setShowPasteBox((prev) => !prev)}
-                title="Paste HAR 1.2 JSON directly from clipboard or Nexus Capture extension"
+                title="Paste HAR 1.2 JSON directly from clipboard or Bodkin Capture extension"
               >
                 <ClipboardPaste size={12} /> {showPasteBox ? 'Close Paste' : 'Paste HAR JSON'}
               </button>

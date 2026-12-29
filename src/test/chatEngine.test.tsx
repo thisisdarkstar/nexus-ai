@@ -285,4 +285,110 @@ describe('useChatEngine Branching, Cross-Model Regenerate & Project Isolation', 
     expect(projAChat).toBeDefined();
     expect(projAChat?.messages.some((m) => m.content.includes('Partial proj-a text'))).toBe(true);
   });
+
+  it('loads the selected chat on initial mount even before db.init() completes', async () => {
+    await db.saveChat({
+      id: 'chat-hey',
+      title: 'hey',
+      workspaceId: 'default',
+      provider: 'openai',
+      model: 'llama3:8b',
+      systemPrompt: '',
+      messages: [
+        { role: 'user', content: 'hey' },
+        { role: 'ai', content: 'Hello from persisted history!' },
+      ],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    // Simulate a fresh page reload where db.init() has not finished yet
+    db.db = null;
+    (db as unknown as { initPromise: Promise<void> | null }).initPromise = null;
+
+    const { result } = renderHook(() =>
+      useChatEngine({
+        currentChatId: 'chat-hey',
+        setCurrentChatId: () => {},
+        currentProjectId: 'default',
+        settings: makeSettings(),
+        reloadChats: async () => {},
+        voice: noopVoice,
+        setVoiceOverlay: () => {},
+        onModelChange: () => {},
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.title).toBe('hey');
+      expect(result.current.messages).toHaveLength(2);
+      expect(result.current.messages[1].content).toBe('Hello from persisted history!');
+    });
+  });
+
+  it('removes a failed branch cleanly and avoids archiving dead error cards on retry', async () => {
+    await db.saveChat({
+      id: 'chat-branches',
+      title: 'branches',
+      workspaceId: 'default',
+      provider: 'openai',
+      model: 'llama3:8b',
+      systemPrompt: '',
+      messages: [
+        { role: 'user', content: 'plan' },
+        {
+          role: 'ai',
+          content: 'boom',
+          error: true,
+          branchIndex: 1,
+          branches: [
+            { role: 'ai', content: 'good-1' },
+            { role: 'ai', content: 'boom', error: true },
+          ],
+          headSnapshot: { role: 'ai', content: 'good-3' },
+        },
+      ],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const { result } = renderHook(() =>
+      useChatEngine({
+        currentChatId: 'chat-branches',
+        setCurrentChatId: () => {},
+        currentProjectId: 'default',
+        settings: makeSettings(),
+        reloadChats: async () => {},
+        voice: noopVoice,
+        setVoiceOverlay: () => {},
+        onModelChange: () => {},
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.messages).toHaveLength(2);
+    });
+
+    act(() => {
+      result.current.handleDeleteMessage(1);
+    });
+
+    expect(result.current.messages[1].content).toBe('good-3');
+    expect(result.current.messages[1].error).toBeUndefined();
+    expect(result.current.messages[1].branches).toHaveLength(1);
+    expect(result.current.messages[1].branches?.[0].content).toBe('good-1');
+
+    // Removing again unwraps cleanly to a single message with no branch switcher
+    act(() => {
+      result.current.handleDeleteMessage(1);
+    });
+    expect(result.current.messages[1].content).toBe('good-1');
+    expect(result.current.messages[1].branches).toBeUndefined();
+
+    // Standalone message deletion removes it completely
+    act(() => {
+      result.current.handleDeleteMessage(1);
+    });
+    expect(result.current.messages).toHaveLength(1);
+  });
 });

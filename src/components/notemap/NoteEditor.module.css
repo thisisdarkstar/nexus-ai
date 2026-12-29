@@ -149,6 +149,13 @@
   margin: 0.65rem 0;
 }
 
+.panePreview :global(.code-block-wrapper) pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
 .panePreview code {
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
   font-size: 0.82em;

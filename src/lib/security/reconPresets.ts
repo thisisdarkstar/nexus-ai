@@ -233,8 +233,8 @@ function requireInput(file: string, previousStep: string): string {
 
 export function buildReconPipelines(rawDomain: string): ReconPipelineStep[] {
   const cleanDomain = sanitizeCliDomain(rawDomain);
-  const subfinderTmp = `/tmp/nexus-subfinder-${cleanDomain}.txt`;
-  const assetfinderTmp = `/tmp/nexus-assetfinder-${cleanDomain}.txt`;
+  const subfinderTmp = `/tmp/bodkin-subfinder-${cleanDomain}.txt`;
+  const assetfinderTmp = `/tmp/bodkin-assetfinder-${cleanDomain}.txt`;
   return [
     {
       id: 'subdomain_passive',

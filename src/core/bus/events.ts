@@ -90,6 +90,7 @@ export interface SecurityEventMap {
 
   // Notes & Attack Mindmap Studio bridges
   'notemap:open': { mode?: 'mindmap' | 'note' | 'split'; createMode?: 'mindmap' | 'note' } | void;
+  'notemap:save-note': { title?: string; content: string; open?: boolean };
   'notemap:add-node': {
     text: string;
     tag?: string;
@@ -98,7 +99,7 @@ export interface SecurityEventMap {
   };
 
   // Floating sandbox terminal bridge
-  'terminal:open': void;
+  'terminal:open': { command?: string } | void;
 
   // WorkbenchBridge domain events
   'workbench:add-finding': VulnerabilityFinding;

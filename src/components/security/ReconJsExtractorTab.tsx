@@ -268,7 +268,7 @@ export default function ReconJsExtractorTab({
                 onClick={() => {
                   try {
                     const u = new URL(/^https?:\/\//i.test(p.url) ? p.url : `https://${cleanDomain}${p.url.startsWith('/') ? '' : '/'}${p.url}`);
-                    const rawReq = `GET ${u.pathname}${u.search} HTTP/1.1\nHost: ${u.host}\nUser-Agent: Mozilla/5.0 NexusBounty/2.0\nAccept: application/json\n\n`;
+                    const rawReq = `GET ${u.pathname}${u.search} HTTP/1.1\nHost: ${u.host}\nUser-Agent: Mozilla/5.0 Bodkin/2.0\nAccept: application/json\n\n`;
                     workbenchBridge.loadHttp(rawReq);
                   } catch {
                     workbenchBridge.loadHttp(`GET ${p.url} HTTP/1.1\nHost: ${cleanDomain}\n\n`);
@@ -344,7 +344,7 @@ export default function ReconJsExtractorTab({
                       className={styles.btn}
                       style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
                       onClick={() => {
-                        const rawReq = `${ep.method} ${ep.path} HTTP/1.1\nHost: ${cleanDomain}\nUser-Agent: Mozilla/5.0 NexusBounty/2.0\nAccept: application/json\n\n`;
+                        const rawReq = `${ep.method} ${ep.path} HTTP/1.1\nHost: ${cleanDomain}\nUser-Agent: Mozilla/5.0 Bodkin/2.0\nAccept: application/json\n\n`;
                         workbenchBridge.loadHttp(rawReq);
                       }}
                       title="Replay endpoint in HTTP Studio"

@@ -1,9 +1,63 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 const DOCKER_BIN = (process.env.NEXUS_DOCKER_BIN || 'docker').trim() || 'docker';
+const DOCKER_SOCKET_PATH =
+  (process.env.NEXUS_DOCKER_SOCKET || '').trim() ||
+  (process.platform === 'win32' ? '\\\\.\\pipe\\docker_engine' : '/var/run/docker.sock');
+
+function canUseDirectEngineApi() {
+  if (process.env.VITEST || process.env.NEXUS_SANDBOX_DIRECT_API === '0') return false;
+  if (DOCKER_BIN !== 'docker' || process.env.DOCKER_HOST) return false;
+  if (process.platform === 'win32') return true;
+  return fs.existsSync(DOCKER_SOCKET_PATH);
+}
+
+function dockerEngineJson(method, reqPath, body, timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== undefined ? JSON.stringify(body) : '';
+    const req = http.request(
+      {
+        socketPath: DOCKER_SOCKET_PATH,
+        path: reqPath,
+        method,
+        timeout: timeoutMs,
+        headers: payload
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+            }
+          : undefined,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          if (text) {
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+          }
+          resolve({ status: res.statusCode || 0, json, text });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error(`Docker Engine API ${method} ${reqPath} timed out`));
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 const PREFERRED_IMAGE = (process.env.NEXUS_SANDBOX_IMAGE || 'nexus-sandbox:latest').trim();
 const FALLBACK_IMAGE = (process.env.NEXUS_SANDBOX_FALLBACK_IMAGE || 'alpine:3.20').trim();
 const DEFAULT_NETWORK = (process.env.NEXUS_SANDBOX_NETWORK || 'none').trim();
@@ -478,8 +532,18 @@ export class SandboxManager {
     pidsLimit,
     autoStartDaemon = true,
     startTimeoutMs,
+    preferCached = false,
   } = {}) {
     const sid = SandboxManager.toSessionId(projectId);
+    const net = resolveRequestedNetwork(network);
+    const key = sessionKeyFor(sid, net);
+    if (preferCached) {
+      const cached = this.sessions.get(key);
+      if (cached?.container) {
+        this.lastSessionKey.set(sid, key);
+        return { ...cached, created: false, daemonStarted: false, cached: true };
+      }
+    }
     // Serialize container setup per engagement so concurrent commands, shells
     // and pipelines cannot race to create/replace the same container.
     const previous = this.sessionQueues.get(sid) || Promise.resolve();
@@ -727,36 +791,339 @@ export class SandboxManager {
     }
 
     const workdir = normalizeWorkspacePath(cwd, { allowRoot: true }) || '/workspace';
-    const args = ['exec', '-i', '-w', workdir];
-
-    if (env && typeof env === 'object') {
-      for (const [key, value] of Object.entries(env)) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-        args.push('-e', `${key}=${String(value).slice(0, 2000)}`);
-      }
-    }
-
     // On the rich sandbox image, run the command as its own session/process
     // group leader and record its PID in /tmp so stop/timeout can terminate
     // the whole in-container process tree (killing only the host `docker exec`
     // client would leave the container process orphaned).
     const pidFile = `/tmp/nexus-sandbox-${runId}.pid`;
-    if (meta?.image && meta.image !== FALLBACK_IMAGE) {
-      args.push(
-        container,
-        '/bin/sh',
-        '-c',
-        'exec setsid -w /bin/sh -c \'echo $$ > "$1"; shift; exec /bin/sh -lc "$1"\' nexus-run "$1" "$2"',
-        'nexus-run',
-        pidFile,
-        cmdStr
-      );
-    } else {
-      args.push(container, '/bin/sh', '-lc', cmdStr);
+    const useSetsid = Boolean(meta?.image && meta.image !== FALLBACK_IMAGE);
+    const cmdArr = useSetsid
+      ? [
+          '/bin/sh',
+          '-c',
+          'exec setsid -w /bin/sh -c \'echo $$ > "$1"; shift; exec /bin/sh -lc "$1"\' nexus-run "$1" "$2"',
+          'nexus-run',
+          pidFile,
+          cmdStr,
+        ]
+      : ['/bin/sh', '-lc', cmdStr];
+    const envArr = [];
+    if (env && typeof env === 'object') {
+      for (const [key, value] of Object.entries(env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+        envArr.push(`${key}=${String(value).slice(0, 2000)}`);
+      }
     }
 
     const startedAt = Date.now();
     const timeout = clampInt(timeoutMs, 1000, MAX_EXEC_TIMEOUT_MS, DEFAULT_EXEC_TIMEOUT_MS);
+
+    if (canUseDirectEngineApi()) {
+      return this.execViaEngineApi({
+        runId,
+        sid,
+        net,
+        container,
+        workdir,
+        cmdArr,
+        envArr,
+        startedAt,
+        timeout,
+        emit,
+        fallbackToCli: () =>
+          this.execViaCli({
+            runId,
+            sid,
+            container,
+            workdir,
+            envArr,
+            cmdArr,
+            startedAt,
+            timeout,
+            emit,
+          }),
+      });
+    }
+
+    return this.execViaCli({
+      runId,
+      sid,
+      container,
+      workdir,
+      envArr,
+      cmdArr,
+      startedAt,
+      timeout,
+      emit,
+    });
+  }
+
+  execViaEngineApi({
+    runId,
+    sid,
+    net,
+    container,
+    workdir,
+    cmdArr,
+    envArr,
+    startedAt,
+    timeout,
+    emit,
+    fallbackToCli,
+  }) {
+    let stdout = '';
+    let stderr = '';
+    let outLen = 0;
+    let errLen = 0;
+    let truncated = false;
+    let settled = false;
+    let streamedOutput = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const entry = {
+      proc: null,
+      socket: null,
+      req: null,
+      sessionId: sid,
+      container,
+      startedAt,
+      timedOut: false,
+      stopped: false,
+    };
+    this.runs.set(runId, entry);
+
+    const pushOut = (text) => {
+      if (!text) return;
+      streamedOutput = true;
+      if (outLen + text.length > MAX_RUN_OUTPUT_BYTES) {
+        if (!truncated) {
+          truncated = true;
+          emit({ type: 'stderr', runId, data: '\n[output truncated: stream limit reached]\n' });
+        }
+        return;
+      }
+      outLen += text.length;
+      stdout += text;
+      emit({ type: 'stdout', runId, data: text });
+    };
+
+    const pushErr = (text) => {
+      if (!text) return;
+      streamedOutput = true;
+      if (errLen + text.length > MAX_RUN_OUTPUT_BYTES) {
+        truncated = true;
+        return;
+      }
+      errLen += text.length;
+      stderr += text;
+      emit({ type: 'stderr', runId, data: text });
+    };
+
+    const done = new Promise((resolve) => {
+      let timer = null;
+
+      const finish = (exitCode, signal) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        pushOut(stdoutDecoder.end());
+        pushErr(stderrDecoder.end());
+        this.runs.delete(runId);
+        if (entry.socket && !entry.socket.destroyed) {
+          try {
+            entry.socket.destroy();
+          } catch {
+            // already closed
+          }
+        }
+        const durationMs = Date.now() - startedAt;
+        emit({
+          type: 'exit',
+          runId,
+          exitCode,
+          signal: signal || undefined,
+          durationMs,
+          truncated,
+          timedOut: entry.timedOut,
+          stopped: entry.stopped,
+        });
+        resolve({
+          runId,
+          exitCode,
+          signal: signal || undefined,
+          durationMs,
+          stdout,
+          stderr,
+          truncated,
+          timedOut: entry.timedOut,
+          stopped: entry.stopped,
+        });
+      };
+
+      const startTimer = () => {
+        timer = setTimeout(() => {
+          entry.timedOut = true;
+          this.terminateRemoteRun(entry.container, runId, 'SIGKILL');
+          if (entry.socket && !entry.socket.destroyed) entry.socket.destroy();
+          else if (entry.req) entry.req.destroy();
+        }, timeout);
+      };
+
+      const runOnce = async (retried = false) => {
+        let createRes;
+        try {
+          createRes = await dockerEngineJson(
+            'POST',
+            `/containers/${encodeURIComponent(entry.container)}/exec`,
+            {
+              AttachStdin: true,
+              AttachStdout: true,
+              AttachStderr: true,
+              WorkingDir: workdir,
+              Env: envArr.length > 0 ? envArr : undefined,
+              Cmd: cmdArr,
+            },
+            10_000
+          );
+        } catch {
+          if (!streamedOutput && !entry.stopped) {
+            this.runs.delete(runId);
+            const fallback = fallbackToCli();
+            resolve(await fallback.done);
+            return;
+          }
+          finish(null, undefined);
+          return;
+        }
+
+        if ((createRes.status === 404 || createRes.status === 409) && !retried && !entry.stopped) {
+          this.sessions.delete(sessionKeyFor(sid, net));
+          try {
+            const refreshed = await this.ensureSession({
+              projectId: sid,
+              network: net,
+              preferCached: false,
+            });
+            entry.container = refreshed.container;
+            await runOnce(true);
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            emit({ type: 'error', runId, error: msg });
+            finish(null, undefined);
+            return;
+          }
+        }
+
+        const execId = createRes.json?.Id;
+        if (!execId || createRes.status < 200 || createRes.status >= 300) {
+          const msg =
+            createRes.json?.message || createRes.text || `Docker exec create failed (${createRes.status})`;
+          emit({ type: 'error', runId, error: msg });
+          finish(null, undefined);
+          return;
+        }
+
+        startTimer();
+        const body = JSON.stringify({ Detach: false, Tty: false });
+        let frameBuf = Buffer.alloc(0);
+        const drainFrames = () => {
+          while (frameBuf.length >= 8) {
+            const streamType = frameBuf[0];
+            const size = frameBuf.readUInt32BE(4);
+            if (frameBuf.length < 8 + size) break;
+            const payload = frameBuf.subarray(8, 8 + size);
+            frameBuf = frameBuf.subarray(8 + size);
+            if (streamType === 1) pushOut(stdoutDecoder.write(payload));
+            else if (streamType === 2) pushErr(stderrDecoder.write(payload));
+          }
+        };
+
+        const resolveExitCode = async () => {
+          if (entry.stopped || entry.timedOut) {
+            finish(null, undefined);
+            return;
+          }
+          try {
+            const inspectRes = await dockerEngineJson('GET', `/exec/${execId}/json`, undefined, 5000);
+            const code =
+              typeof inspectRes.json?.ExitCode === 'number' ? inspectRes.json.ExitCode : null;
+            finish(code, undefined);
+          } catch {
+            finish(null, undefined);
+          }
+        };
+
+        const req = http.request({
+          socketPath: DOCKER_SOCKET_PATH,
+          path: `/exec/${execId}/start`,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+            Connection: 'Upgrade',
+            Upgrade: 'tcp',
+          },
+        });
+        entry.req = req;
+
+        req.on('upgrade', (_res, socket, head) => {
+          entry.socket = socket;
+          if (head?.length) {
+            frameBuf = Buffer.concat([frameBuf, head]);
+            drainFrames();
+          }
+          socket.on('data', (chunk) => {
+            frameBuf = Buffer.concat([frameBuf, chunk]);
+            drainFrames();
+          });
+          socket.on('end', () => {
+            void resolveExitCode();
+          });
+          socket.on('close', () => {
+            if (!settled) void resolveExitCode();
+          });
+          socket.on('error', (err) => {
+            if (!entry.stopped && !entry.timedOut && !settled) {
+              emit({ type: 'error', runId, error: err.message });
+              finish(null, undefined);
+            }
+          });
+        });
+
+        req.on('response', (res) => {
+          const chunks = [];
+          res.on('data', (d) => chunks.push(d));
+          res.on('end', () => {
+            if (!settled) {
+              const msg = Buffer.concat(chunks).toString('utf8').trim() || `Docker exec start failed (${res.statusCode})`;
+              emit({ type: 'error', runId, error: msg });
+              finish(null, undefined);
+            }
+          });
+        });
+
+        req.on('error', (err) => {
+          if (!entry.stopped && !entry.timedOut && !settled) {
+            emit({ type: 'error', runId, error: err.message });
+            finish(null, undefined);
+          }
+        });
+
+        req.write(body);
+        req.end();
+      };
+
+      void runOnce(false);
+    });
+
+    return { runId, done };
+  }
+
+  execViaCli({ runId, sid, container, workdir, envArr, cmdArr, startedAt, timeout, emit }) {
+    const args = ['exec', '-i', '-w', workdir];
+    for (const pair of envArr) args.push('-e', pair);
+    args.push(container, ...cmdArr);
 
     let stdout = '';
     let stderr = '';
@@ -881,7 +1248,16 @@ export class SandboxManager {
 
   writeStdin(runId, data) {
     const entry = this.runs.get(runId);
-    if (!entry || !entry.proc?.stdin || entry.proc.stdin.destroyed) return false;
+    if (!entry) return false;
+    if (entry.socket && !entry.socket.destroyed) {
+      try {
+        entry.socket.write(String(data ?? ''));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!entry.proc?.stdin || entry.proc.stdin.destroyed) return false;
     try {
       entry.proc.stdin.write(String(data ?? ''));
       return true;
@@ -912,8 +1288,24 @@ export class SandboxManager {
     if (!entry) return false;
     entry.stopped = true;
     this.terminateRemoteRun(entry.container, runId, signal);
+    if (entry.socket && !entry.socket.destroyed) {
+      try {
+        entry.socket.destroy();
+      } catch {
+        return false;
+      }
+      return true;
+    }
+    if (entry.req && !entry.req.destroyed) {
+      try {
+        entry.req.destroy();
+      } catch {
+        return false;
+      }
+      return true;
+    }
     try {
-      entry.proc.kill(signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM');
+      entry.proc?.kill(signal === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM');
     } catch {
       return false;
     }
@@ -937,7 +1329,9 @@ export class SandboxManager {
     for (const [runId, entry] of [...this.runs.entries()]) {
       if (entry.sessionId === sid) {
         try {
-          entry.proc.kill();
+          if (entry.socket && !entry.socket.destroyed) entry.socket.destroy();
+          else if (entry.req && !entry.req.destroyed) entry.req.destroy();
+          else entry.proc?.kill();
         } catch {
           // ignore
         }
