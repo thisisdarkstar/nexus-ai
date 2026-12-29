@@ -775,14 +775,12 @@ export default function CopilotDrawer({
                   </span>
                   <button
                     type="button"
-                    className={styles.contextToggleChip}
+                    className={`${styles.contextToggleChip} ${contextEnabled ? styles.contextToggleChipActive : ''}`}
+                    aria-pressed={contextEnabled}
                     onClick={() => setContextEnabled((prev) => !prev)}
                     title={`Engagement Context Injection ${contextEnabled ? 'Enabled' : 'Disabled'} (${contextTelemetry.scopeCount} Scope, ${contextTelemetry.verifiedCount} Verified, ${contextTelemetry.unverifiedCount} Unverified)`}
                   >
-                    <span>
-                      Ctx {contextEnabled ? 'ON' : 'OFF'} · {contextTelemetry.scopeCount}S/
-                      {contextTelemetry.verifiedCount}V+{contextTelemetry.unverifiedCount}U
-                    </span>
+                    <span>Context {contextEnabled ? 'ON' : 'OFF'}</span>
                   </button>
                 </div>
 

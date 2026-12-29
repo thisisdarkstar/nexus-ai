@@ -215,7 +215,7 @@ describe('Workbench & Copilot persistent tabs', () => {
     expect(contextBar).toBeTruthy();
     expect(contextBar?.textContent).not.toContain('DeepSeek-V4-Pro');
     expect(contextBar?.textContent).toContain('Scope');
-    expect(contextBar?.textContent).toContain('Ctx ON');
+    expect(contextBar?.textContent).toContain('Context ON');
 
     expect(screen.getByRole('button', { name: /Root Cause Finding/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Audit HTTP/i })).toBeTruthy();
