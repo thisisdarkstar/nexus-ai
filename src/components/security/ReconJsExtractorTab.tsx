@@ -18,6 +18,7 @@ import {
   type ExtractedEndpoint,
   type ExtractedSecret,
 } from '../../lib/security/jsExtractor';
+import { extractHighValueParams } from '../../lib/security/reconDiffAndParams';
 import type { ScopeItem } from '../../types';
 import styles from './ReconHub.module.css';
 
@@ -54,6 +55,7 @@ export default function ReconJsExtractorTab({
   onCreateSecretFinding,
   onAISecretPoC,
 }: ReconJsExtractorTabProps) {
+  const highValueParams = extractHighValueParams(jsResult.endpoints.map((ep) => ep.url || ep.path));
   return (
     <div className={styles.jsContainer}>
       {/* Key Metric Tiles for JS Extraction */}
@@ -234,6 +236,53 @@ export default function ReconJsExtractorTab({
       )}
 
       {/* Endpoints Section */}
+      {highValueParams.length > 0 && (
+        <div
+          data-testid="high-value-params-panel"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.38rem',
+            padding: '0.55rem 0.7rem',
+            borderRadius: '8px',
+            background: 'rgba(245, 158, 11, 0.08)',
+            border: '1px solid rgba(245, 158, 11, 0.28)',
+          }}
+        >
+          <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fcd34d' }}>
+            High-Value Parameters Detected ({highValueParams.length})
+          </span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+            {highValueParams.slice(0, 12).map((p, idx) => (
+              <button
+                key={`${p.url}-${p.param}-${idx}`}
+                type="button"
+                className={styles.btn}
+                style={{
+                  fontSize: '0.68rem',
+                  padding: '2px 7px',
+                  borderColor:
+                    p.severity === 'high' ? 'rgba(239, 68, 68, 0.45)' : 'rgba(251, 191, 36, 0.35)',
+                  color: p.severity === 'high' ? '#fca5a5' : '#fde68a',
+                }}
+                onClick={() => {
+                  try {
+                    const u = new URL(/^https?:\/\//i.test(p.url) ? p.url : `https://${cleanDomain}${p.url.startsWith('/') ? '' : '/'}${p.url}`);
+                    const rawReq = `GET ${u.pathname}${u.search} HTTP/1.1\nHost: ${u.host}\nUser-Agent: Mozilla/5.0 NexusBounty/2.0\nAccept: application/json\n\n`;
+                    workbenchBridge.loadHttp(rawReq);
+                  } catch {
+                    workbenchBridge.loadHttp(`GET ${p.url} HTTP/1.1\nHost: ${cleanDomain}\n\n`);
+                  }
+                }}
+                title={`${p.bugClass} on ${p.url} — click to open in HTTP Studio`}
+              >
+                <code>{p.param}</code> · {p.bugClass}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {(jsFilter === 'all' || jsFilter === 'endpoints') && jsResult.endpoints.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>

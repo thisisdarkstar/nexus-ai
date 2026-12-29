@@ -10,6 +10,7 @@ import { evidenceVault } from '../../domain/evidence/EvidenceVault';
 import { eventBus } from '../../core/bus/EventBus';
 import { vaultStore } from '../rag/vaultStore';
 import { redactSensitiveContextText } from './securityFocusStore';
+import type { StorageHttpExchange, StorageMission } from '../../core/storage/schema';
 import type {
   Chat,
   Project,
@@ -21,7 +22,7 @@ import type {
 } from '../../types';
 
 export interface NexusEngagementBundle {
-  version: '1.0.0';
+  version: '1.0.0' | '1.1.0';
   exportedAt: number;
   project: Project;
   report?: VAPTReport;
@@ -29,6 +30,8 @@ export interface NexusEngagementBundle {
   checklistItems?: SecurityChecklistItem[];
   chats?: Chat[];
   httpRequest?: string;
+  httpExchanges?: StorageHttpExchange[];
+  missions?: StorageMission[];
   reconAssets?: ReconAsset[];
   evidence?: unknown[];
   notemap?: unknown;
@@ -37,6 +40,33 @@ export interface NexusEngagementBundle {
   sandbox?: unknown;
   knowledgeBase?: unknown;
   vaultDocs?: unknown[];
+  bountyVars?: unknown;
+  huntingProfile?: unknown;
+  payloadNotes?: unknown;
+  reconTarget?: string;
+  nucleiPreset?: unknown;
+  detectionRules?: { sigma?: unknown; yara?: unknown };
+  payloadConfig?: { lhost?: string; lport?: string };
+  decoderInput?: string;
+  sandboxHistory?: unknown;
+}
+
+export interface NexusFullArchive {
+  format: 'nexus-full-archive';
+  version: '1.1.0';
+  exportedAt: number;
+  activeProjectId?: string;
+  engagements: NexusEngagementBundle[];
+}
+
+export interface ImportBackupResult {
+  kind: 'engagement' | 'archive' | 'legacy_chats';
+  projectName: string;
+  importedProjectIds: string[];
+  primaryProjectId?: string;
+  chatsCount: number;
+  findingsCount: number;
+  scopeCount: number;
 }
 
 function mergeFindingsById(
@@ -63,7 +93,15 @@ function redactUnknownSecrets(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = redactUnknownSecrets(v);
+      if (
+        typeof v === 'string' &&
+        v.trim().length > 0 &&
+        (k.toLowerCase() === 'authorization' || k.toLowerCase() === 'cookie')
+      ) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactUnknownSecrets(v);
+      }
     }
     return out;
   }
@@ -168,14 +206,24 @@ export async function buildEngagementBundle(
 
     let checklistItems: SecurityChecklistItem[] | undefined;
     try {
-      const raw = projectLocalStorage.getItem('nexus_security_checklist');
-      const localCl: SecurityChecklistItem[] = raw ? JSON.parse(raw) : [];
+      const rawPlural = projectLocalStorage.getItem('nexus_security_checklists');
+      const rawSingular = projectLocalStorage.getItem('nexus_security_checklist');
+      const rawCl = rawPlural || rawSingular;
+      const parsedCl = rawCl ? (JSON.parse(rawCl) as unknown) : [];
+      const localCl: SecurityChecklistItem[] = Array.isArray(parsedCl)
+        ? (parsedCl as SecurityChecklistItem[])
+        : [];
       const idbCl =
         typeof storageManager.getChecklists === 'function'
           ? await storageManager.getChecklists(currentProjectId)
           : [];
-      const merged = localCl.length > 0 ? localCl : (idbCl as SecurityChecklistItem[]);
-      if (merged.length > 0) checklistItems = merged;
+      if (localCl.length > 0) {
+        checklistItems = localCl;
+      } else if (idbCl.length > 0) {
+        checklistItems = idbCl as SecurityChecklistItem[];
+      } else if (rawCl && !Array.isArray(parsedCl)) {
+        checklistItems = parsedCl as SecurityChecklistItem[];
+      }
     } catch {
       // ignore
     }
@@ -200,6 +248,26 @@ export async function buildEngagementBundle(
       // ignore
     }
 
+    let httpExchanges: StorageHttpExchange[] | undefined;
+    try {
+      if (typeof storageManager.getHttpHistory === 'function') {
+        const list = await storageManager.getHttpHistory(currentProjectId);
+        if (list.length > 0) httpExchanges = list;
+      }
+    } catch {
+      // ignore
+    }
+
+    let missions: StorageMission[] | undefined;
+    try {
+      if (typeof storageManager.getMissions === 'function') {
+        const list = await storageManager.getMissions(currentProjectId);
+        if (list.length > 0) missions = list;
+      }
+    } catch {
+      // ignore
+    }
+
     const httpRequest = projectLocalStorage.getItem('nexus_security_http_request') || undefined;
 
     const readJson = (key: string) => {
@@ -211,8 +279,13 @@ export async function buildEngagementBundle(
       }
     };
 
+    const sigma = readJson('nexus_security_sigma');
+    const yara = readJson('nexus_security_yara');
+    const lhost = projectLocalStorage.getItem('nexus_security_lhost') || undefined;
+    const lport = projectLocalStorage.getItem('nexus_security_lport') || undefined;
+
     const rawBundle: NexusEngagementBundle = {
-      version: '1.0.0',
+      version: '1.1.0',
       exportedAt: Date.now(),
       project,
       report,
@@ -220,6 +293,8 @@ export async function buildEngagementBundle(
       checklistItems,
       chats: workspaceChats,
       httpRequest,
+      httpExchanges,
+      missions,
       reconAssets,
       evidence,
       notemap: readJson('nexus_security_notemap_v1'),
@@ -228,6 +303,15 @@ export async function buildEngagementBundle(
       sandbox: readJson('nexus_security_sandbox_v1'),
       knowledgeBase: readJson('nexus_security_kb_v1'),
       vaultDocs: readJson('nexus_copilot_vault_docs_v1'),
+      bountyVars: readJson('nexus_bounty_workspace_vars'),
+      huntingProfile: readJson('nexus_bounty_hunting_profile_v1'),
+      payloadNotes: readJson('nexus_bounty_payload_notes_v1'),
+      reconTarget: projectLocalStorage.getItem('nexus_security_recon_target') || undefined,
+      nucleiPreset: readJson('nexus_security_nuclei_preset'),
+      detectionRules: sigma || yara ? { sigma, yara } : undefined,
+      payloadConfig: lhost || lport ? { lhost, lport } : undefined,
+      decoderInput: projectLocalStorage.getItem('nexus_security_decoder_input') || undefined,
+      sandboxHistory: readJson('nexus_security_sandbox_history_v1'),
     };
 
     if (!redactSecrets) {
@@ -263,19 +347,17 @@ export async function exportEngagementBundle(
 }
 
 /**
- * Import a .nexus bundle and restore the engagement cleanly into IndexedDB and scoped storage
- * without triggering side-effect tab switches.
+ * Restores a parsed NexusEngagementBundle object into IndexedDB and scoped localStorage
+ * cleanly without triggering side-effect tab switches.
  */
-export async function importEngagementBundle(file: File): Promise<{
+export async function restoreEngagementBundleObject(bundle: NexusEngagementBundle): Promise<{
   projectName: string;
+  projectId: string;
   chatsCount: number;
   findingsCount: number;
   scopeCount: number;
 }> {
-  const text = await file.text();
-  const bundle = JSON.parse(text) as NexusEngagementBundle;
-
-  if (!bundle.project || !bundle.project.name) {
+  if (!bundle.project || !bundle.project.id || !bundle.project.name) {
     throw new Error('Invalid .nexus bundle: Missing project metadata.');
   }
 
@@ -287,14 +369,14 @@ export async function importEngagementBundle(file: File): Promise<{
     let chatsCount = 0;
     if (bundle.chats && Array.isArray(bundle.chats)) {
       for (const chat of bundle.chats) {
-        await db.saveChat(chat);
+        await db.saveChat({ ...chat, workspaceId: chat.workspaceId || bundle.project.id });
         chatsCount++;
       }
     }
 
     let scopeCount = 0;
     if (bundle.scopeItems && Array.isArray(bundle.scopeItems)) {
-      workbenchBridge.addScopeItems(bundle.scopeItems, bundle.project.id);
+      await workbenchBridge.addScopeItems(bundle.scopeItems, bundle.project.id);
       scopeCount = bundle.scopeItems.length;
     }
 
@@ -308,14 +390,30 @@ export async function importEngagementBundle(file: File): Promise<{
       workbenchBridge.syncReportToIndexedDB(bundle.report, bundle.project.id);
     }
 
-    if (bundle.checklistItems && Array.isArray(bundle.checklistItems)) {
+    if (bundle.checklistItems) {
+      projectLocalStorage.setItem('nexus_security_checklists', JSON.stringify(bundle.checklistItems));
       projectLocalStorage.setItem('nexus_security_checklist', JSON.stringify(bundle.checklistItems));
-      workbenchBridge.syncChecklistsToIndexedDB(bundle.checklistItems, bundle.project.id);
+      if (Array.isArray(bundle.checklistItems)) {
+        await storageManager.replaceChecklists(bundle.checklistItems, bundle.project.id).catch(() => {});
+      }
     }
 
-    // Restore HTTP request silently without side-effect tab jump
     if (bundle.httpRequest) {
       workbenchBridge.loadHttp(bundle.httpRequest, false);
+    }
+
+    if (bundle.httpExchanges && Array.isArray(bundle.httpExchanges) && bundle.httpExchanges.length > 0) {
+      await storageManager
+        .saveHttpExchanges(
+          bundle.httpExchanges.map((ex) => ({ ...ex, projectId: bundle.project.id }))
+        )
+        .catch(() => {});
+    }
+
+    if (bundle.missions && Array.isArray(bundle.missions) && bundle.missions.length > 0) {
+      for (const m of bundle.missions) {
+        await storageManager.saveMission({ ...m, projectId: bundle.project.id }).catch(() => {});
+      }
     }
 
     const restoreJson = (key: string, value: unknown) => {
@@ -329,6 +427,33 @@ export async function importEngagementBundle(file: File): Promise<{
     restoreJson('nexus_security_sandbox_v1', bundle.sandbox);
     restoreJson('nexus_security_kb_v1', bundle.knowledgeBase);
     restoreJson('nexus_copilot_vault_docs_v1', bundle.vaultDocs);
+    restoreJson('nexus_bounty_workspace_vars', bundle.bountyVars);
+    restoreJson('nexus_security_nuclei_preset', bundle.nucleiPreset);
+    restoreJson('nexus_security_sandbox_history_v1', bundle.sandboxHistory);
+    if (bundle.detectionRules?.sigma !== undefined) {
+      restoreJson('nexus_security_sigma', bundle.detectionRules.sigma);
+    }
+    if (bundle.detectionRules?.yara !== undefined) {
+      restoreJson('nexus_security_yara', bundle.detectionRules.yara);
+    }
+    if (bundle.reconTarget !== undefined) {
+      projectLocalStorage.setItem('nexus_security_recon_target', bundle.reconTarget);
+    }
+    if (bundle.decoderInput !== undefined) {
+      projectLocalStorage.setItem('nexus_security_decoder_input', bundle.decoderInput);
+    }
+    if (bundle.payloadConfig?.lhost) {
+      projectLocalStorage.setItem('nexus_security_lhost', bundle.payloadConfig.lhost);
+    }
+    if (bundle.payloadConfig?.lport) {
+      projectLocalStorage.setItem('nexus_security_lport', bundle.payloadConfig.lport);
+    }
+    if (bundle.huntingProfile !== undefined) {
+      restoreJson('nexus_bounty_hunting_profile_v1', bundle.huntingProfile);
+    }
+    if (bundle.payloadNotes !== undefined) {
+      restoreJson('nexus_bounty_payload_notes_v1', bundle.payloadNotes);
+    }
 
     if (bundle.vaultDocs !== undefined) {
       vaultStore.reloadForProject();
@@ -374,6 +499,7 @@ export async function importEngagementBundle(file: File): Promise<{
 
     return {
       projectName: bundle.project.name,
+      projectId: bundle.project.id,
       chatsCount,
       findingsCount,
       scopeCount,
@@ -381,4 +507,118 @@ export async function importEngagementBundle(file: File): Promise<{
   } finally {
     setActiveProjectId(previousProjectId);
   }
+}
+
+/**
+ * Import a .nexus bundle file and restore the engagement cleanly into IndexedDB and scoped storage.
+ */
+export async function importEngagementBundle(file: File): Promise<{
+  projectName: string;
+  chatsCount: number;
+  findingsCount: number;
+  scopeCount: number;
+}> {
+  const text = await file.text();
+  const bundle = JSON.parse(text) as NexusEngagementBundle;
+  const restored = await restoreEngagementBundleObject(bundle);
+  return {
+    projectName: restored.projectName,
+    chatsCount: restored.chatsCount,
+    findingsCount: restored.findingsCount,
+    scopeCount: restored.scopeCount,
+  };
+}
+
+export async function exportAllEngagementsArchive(
+  options: BundleExportOptions = {}
+): Promise<NexusFullArchive> {
+  const projects = await db.getProjects();
+  const list =
+    projects.length > 0
+      ? projects
+      : [{ id: 'default', name: 'Default Engagement', createdAt: Date.now() }];
+  const engagements: NexusEngagementBundle[] = [];
+  for (const proj of list) {
+    engagements.push(await buildEngagementBundle(proj.id, options));
+  }
+  const archive: NexusFullArchive = {
+    format: 'nexus-full-archive',
+    version: '1.1.0',
+    exportedAt: Date.now(),
+    activeProjectId: getActiveProjectId(),
+    engagements,
+  };
+  const json = JSON.stringify(archive, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `nexus-all-engagements-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return archive;
+}
+
+export async function importAnyBackupFile(file: File): Promise<ImportBackupResult> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+
+  if (parsed && parsed.format === 'nexus-full-archive' && Array.isArray(parsed.engagements)) {
+    let chatsCount = 0;
+    let findingsCount = 0;
+    let scopeCount = 0;
+    const importedProjectIds: string[] = [];
+    const names: string[] = [];
+
+    for (const rawBundle of parsed.engagements as NexusEngagementBundle[]) {
+      if (!rawBundle?.project?.id) continue;
+      const res = await restoreEngagementBundleObject(rawBundle);
+      importedProjectIds.push(res.projectId);
+      names.push(res.projectName);
+      chatsCount += res.chatsCount;
+      findingsCount += res.findingsCount;
+      scopeCount += res.scopeCount;
+    }
+
+    const activeFromArchive =
+      typeof parsed.activeProjectId === 'string' && importedProjectIds.includes(parsed.activeProjectId)
+        ? parsed.activeProjectId
+        : importedProjectIds[0];
+
+    return {
+      kind: 'archive',
+      projectName: `${importedProjectIds.length} engagements (${names.slice(0, 3).join(', ')})`,
+      importedProjectIds,
+      primaryProjectId: activeFromArchive,
+      chatsCount,
+      findingsCount,
+      scopeCount,
+    };
+  }
+
+  if (parsed && typeof parsed.project === 'object' && parsed.project !== null) {
+    const res = await restoreEngagementBundleObject(parsed as unknown as NexusEngagementBundle);
+    return {
+      kind: 'engagement',
+      projectName: res.projectName,
+      importedProjectIds: [res.projectId],
+      primaryProjectId: res.projectId,
+      chatsCount: res.chatsCount,
+      findingsCount: res.findingsCount,
+      scopeCount: res.scopeCount,
+    };
+  }
+
+  // Legacy nexus_backup.json chat/project export
+  await db.importData(text);
+  return {
+    kind: 'legacy_chats',
+    projectName: 'Legacy Chats & Projects',
+    importedProjectIds: [],
+    chatsCount: Array.isArray(parsed.chats) ? parsed.chats.length : Array.isArray(parsed) ? parsed.length : 0,
+    findingsCount: 0,
+    scopeCount: 0,
+  };
 }

@@ -103,9 +103,21 @@ export interface IntentGovernanceDecision {
   reason: string;
 }
 
+const SANDBOX_TOOL_IDS = new Set([
+  'sandbox_exec',
+  'sandbox_read_file',
+  'sandbox_write_file',
+  'sandbox_list_files',
+]);
+
+const MUTATING_SANDBOX_TOOL_IDS = new Set(['sandbox_exec', 'sandbox_write_file']);
+
 /**
  * Deterministic pre-execution gate combining fail-closed scope checks,
  * mutation approval enforcement, and guarded Turbo auto-approval.
+ * Sandbox tools are approval-gated by default even if an LLM-generated intent
+ * omits the `requiresApproval` / `isMutating` flags; mutating sandbox tools
+ * can never be auto-approved by Turbo mode.
  */
 export function evaluateIntentGovernance(
   intent: AgentIntent,
@@ -124,7 +136,9 @@ export function evaluateIntentGovernance(
     }
   }
 
-  const needsApproval = Boolean(intent.isMutating || intent.requiresApproval);
+  const isSandboxTool = SANDBOX_TOOL_IDS.has(intent.toolId);
+  const isMutating = Boolean(intent.isMutating || MUTATING_SANDBOX_TOOL_IDS.has(intent.toolId));
+  const needsApproval = Boolean(isMutating || intent.requiresApproval || isSandboxTool);
   if (!needsApproval) {
     return {
       permitted: true,
@@ -135,7 +149,7 @@ export function evaluateIntentGovernance(
   }
 
   // Turbo mode may auto-approve ONLY in-scope non-mutating checks; mutating or external actions still halt cleanly.
-  if (turboMode && !intent.isMutating) {
+  if (turboMode && !isMutating) {
     return {
       permitted: true,
       requiresApproval: false,
@@ -148,8 +162,10 @@ export function evaluateIntentGovernance(
     permitted: true,
     requiresApproval: true,
     autoApprovedByTurbo: false,
-    reason: intent.isMutating
+    reason: isMutating
       ? 'Mutating action requires explicit human operator approval.'
-      : 'Tool policy requires explicit operator approval.',
+      : isSandboxTool
+        ? 'Sandbox file access requires explicit operator approval.'
+        : 'Tool policy requires explicit operator approval.',
   };
 }

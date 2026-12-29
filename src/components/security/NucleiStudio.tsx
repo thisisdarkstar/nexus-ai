@@ -10,6 +10,7 @@ import {
   Layers,
   ShieldCheck,
   AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import { buildNucleiTemplateYaml, validateNucleiYaml } from '../../lib/security/nucleiBuilder';
 import CustomSelect from '../common/CustomSelect';
@@ -57,33 +58,87 @@ function loadNucleiPreset(): NucleiPreset {
   }
 }
 
+const SAMPLE_NUCLEI_PRESET: Required<Pick<NucleiPreset, 'templateId' | 'name' | 'path' | 'severity' | 'tags' | 'description' | 'method' | 'matcherWords'>> & {
+  author: string;
+  headers: string;
+  matcherStatus: string;
+} = {
+  templateId: 'custom-auth-bypass-check',
+  name: 'Unauthorized Administrative Endpoint Exposure',
+  author: 'nexus-security',
+  severity: 'high',
+  tags: 'cve,exposure,auth-bypass,admin',
+  description:
+    'Detects unauthenticated access to internal administration dashboard and configuration endpoints.',
+  method: 'GET',
+  path: '{{BaseURL}}/admin/config/settings',
+  headers: 'X-Requested-With: XMLHttpRequest\nAccept: application/json',
+  matcherStatus: '200',
+  matcherWords: '"admin_dashboard", "database_host", "private_key"',
+};
+
 export default function NucleiStudio({ onSendToAI }: NucleiStudioProps) {
   // A preset may be published before this lazily mounted module exists, so read the persisted copy on mount.
   const preset = useMemo(() => loadNucleiPreset(), []);
-  const [templateId, setTemplateId] = useState(preset.templateId || 'custom-auth-bypass-check');
-  const [name, setName] = useState(preset.name || 'Unauthorized Administrative Endpoint Exposure');
-  const [author, setAuthor] = useState('nexus-security');
-  const [severity, setSeverity] = useState<'critical' | 'high' | 'medium' | 'low' | 'info'>(preset.severity || 'high');
-  const [tags, setTags] = useState(preset.tags || 'cve,exposure,auth-bypass,admin');
-  const [description, setDescription] = useState(
-    preset.description ||
-      'Detects unauthenticated access to internal administration dashboard and configuration endpoints.'
-  );
+  const [templateId, setTemplateId] = useState(preset.templateId || '');
+  const [name, setName] = useState(preset.name || '');
+  const [author, setAuthor] = useState('');
+  const [severity, setSeverity] = useState<'critical' | 'high' | 'medium' | 'low' | 'info'>(preset.severity || 'medium');
+  const [tags, setTags] = useState(preset.tags || '');
+  const [description, setDescription] = useState(preset.description || '');
 
   const [method, setMethod] = useState(preset.method || 'GET');
-  const [path, setPath] = useState(preset.path || '{{BaseURL}}/admin/config/settings');
-  const [headers, setHeaders] = useState('X-Requested-With: XMLHttpRequest\nAccept: application/json');
+  const [path, setPath] = useState(preset.path || '');
+  const [headers, setHeaders] = useState('');
   const [body, setBody] = useState('');
 
-  const [matcherStatus, setMatcherStatus] = useState('200');
-  const [matcherWords, setMatcherWords] = useState(
-    preset.matcherWords || '"admin_dashboard", "database_host", "private_key"'
-  );
+  const [matcherStatus, setMatcherStatus] = useState('');
+  const [matcherWords, setMatcherWords] = useState(preset.matcherWords || '');
   const [matcherCondition, setMatcherCondition] = useState<'and' | 'or'>('or');
   const [extractorRegex, setExtractorRegex] = useState('');
   const [extractorPart, setExtractorPart] = useState<'body' | 'header'>('body');
 
   const [copied, setCopied] = useState(false);
+
+  const hasTemplateContent = Boolean(
+    templateId.trim() || name.trim() || description.trim() || path.trim() || matcherWords.trim() || matcherStatus.trim()
+  );
+
+  const handleLoadSample = () => {
+    setTemplateId(SAMPLE_NUCLEI_PRESET.templateId);
+    setName(SAMPLE_NUCLEI_PRESET.name);
+    setAuthor(SAMPLE_NUCLEI_PRESET.author);
+    setSeverity(SAMPLE_NUCLEI_PRESET.severity);
+    setTags(SAMPLE_NUCLEI_PRESET.tags);
+    setDescription(SAMPLE_NUCLEI_PRESET.description);
+    setMethod(SAMPLE_NUCLEI_PRESET.method);
+    setPath(SAMPLE_NUCLEI_PRESET.path);
+    setHeaders(SAMPLE_NUCLEI_PRESET.headers);
+    setBody('');
+    setMatcherStatus(SAMPLE_NUCLEI_PRESET.matcherStatus);
+    setMatcherWords(SAMPLE_NUCLEI_PRESET.matcherWords);
+    setMatcherCondition('or');
+    setExtractorRegex('');
+    setExtractorPart('body');
+  };
+
+  const handleClear = () => {
+    setTemplateId('');
+    setName('');
+    setAuthor('');
+    setSeverity('medium');
+    setTags('');
+    setDescription('');
+    setMethod('GET');
+    setPath('');
+    setHeaders('');
+    setBody('');
+    setMatcherStatus('');
+    setMatcherWords('');
+    setMatcherCondition('or');
+    setExtractorRegex('');
+    setExtractorPart('body');
+  };
 
   useEffect(() => {
     return eventBus.subscribe('workbench:load-nuclei', (d) => {
@@ -178,7 +233,13 @@ Please review and enhance this template:
           Nuclei v3 YAML Template Builder
         </div>
         <div style={{ display: 'flex', gap: '0.4rem' }}>
-          <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAIRefine}>
+          <button type="button" className={styles.btn} onClick={handleLoadSample} title="Load sample Nuclei template">
+            <RotateCcw size={12} /> Sample Data
+          </button>
+          <button type="button" className={styles.btn} onClick={handleClear} title="Clear template fields">
+            Clear
+          </button>
+          <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAIRefine} disabled={!hasTemplateContent}>
             <Sparkles size={13} /> Refine with AI
           </button>
         </div>
@@ -349,21 +410,30 @@ Please review and enhance this template:
               </span>
             </span>
             <div style={{ display: 'flex', gap: '0.3rem' }}>
-              <button className={styles.btn} onClick={handleCopy}>
+              <button className={styles.btn} onClick={handleCopy} disabled={!hasTemplateContent}>
                 {copied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
               </button>
               <button
                 className={`${styles.btn} ${styles.btnPrimary}`}
                 onClick={handleDownload}
-                disabled={!yamlValidation.valid}
+                disabled={!hasTemplateContent || !yamlValidation.valid}
               >
                 <Download size={12} /> Download .yaml
               </button>
             </div>
           </div>
 
-          <pre className={styles.yamlBox}>{yamlContent}</pre>
+          {hasTemplateContent ? (
+            <pre className={styles.yamlBox}>{yamlContent}</pre>
+          ) : (
+            <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
+              <span>Fill template fields or load sample data to generate a Nuclei v3 YAML template.</span>
+              <button type="button" className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleLoadSample}>
+                Load Sample Template
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

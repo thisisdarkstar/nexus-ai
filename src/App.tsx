@@ -10,21 +10,31 @@ import { storageManager } from './core/storage/StorageManager';
 import WorkbenchHeader from './components/workbench/WorkbenchHeader';
 import SecurityCanvas from './components/security/SecurityCanvas';
 import CopilotDrawer from './components/copilot/CopilotDrawer';
-import VoiceOverlay from './components/VoiceOverlay';
 import ConfirmModal from './components/ConfirmModal';
-import CommandPalette from './components/CommandPalette';
-import ArtifactIngestModal from './components/security/ArtifactIngestModal';
 import NoteMapStudio from './components/notemap/NoteMapStudio';
+import FloatingDock from './components/workbench/FloatingDock';
+import { SandboxExecutionProvider } from './lib/sandbox/SandboxExecutionContext';
 import { ToastProvider, useToast } from './lib/toast';
 import { useVoice } from './hooks/useVoice';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import styles from './App.module.css';
 import { db } from './lib/db';
 import { runStorageMigration } from './core/storage/StorageMigration';
+import { readNavSnapshot, updateNavQuery } from './lib/navigation';
 import { DEFAULT_OPENAI_BASE_URL } from './lib/constants';
 import { adoptLegacyKeys, hydrateApiKeys, sanitizePersistedSettings, saveApiKeys } from './lib/apiKeyStore';
 import { DEFAULT_POLICY_CONFIG, executionPolicyGuard } from './core/policy/ExecutionPolicyGuard';
 import { providerManager } from './lib/providers/ProviderManager';
+import {
+  exportEngagementBundle,
+  importAnyBackupFile,
+} from './lib/security/engagementBundle';
+import {
+  recoverEngagementsFromDiskVault,
+  syncProjectToDiskVault,
+  useDiskVaultAutoSync,
+  type DiskVaultStatus,
+} from './services/persistence/DiskVaultService';
 import { isSecurityTab } from './types';
 import type {
   Chat,
@@ -39,6 +49,9 @@ import type {
 
 const SettingsModal = lazy(() => import('./components/SettingsModal'));
 const QuickAiHud = lazy(() => import('./components/copilot/QuickAiHud'));
+const VoiceOverlay = lazy(() => import('./components/VoiceOverlay'));
+const CommandPalette = lazy(() => import('./components/CommandPalette'));
+const ArtifactIngestModal = lazy(() => import('./components/security/ArtifactIngestModal'));
 
 const DEFAULT_SETTINGS: Settings = {
   provider: 'openai',
@@ -87,14 +100,37 @@ export default function App() {
 function AppContent() {
   const { toast } = useToast();
 
+  const [initialNav] = useState(() => readNavSnapshot());
   const [chats, setChats] = useState<Chat[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [currentProjectId, setCurrentProjectId] = useState('default');
-  const [currentChatId, setCurrentChatId] = useState<string | null>(null);
+  const [currentProjectId, setCurrentProjectId] = useState(() => {
+    if (initialNav.projectId) {
+      setActiveProjectId(initialNav.projectId);
+      return initialNav.projectId;
+    }
+    try {
+      const saved = localStorage.getItem('nexus_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved) as { currentProjectId?: unknown };
+        if (typeof parsed.currentProjectId === 'string' && parsed.currentProjectId.trim()) {
+          setActiveProjectId(parsed.currentProjectId.trim());
+          return parsed.currentProjectId.trim();
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setActiveProjectId('default');
+    return 'default';
+  });
+  const [currentChatId, setCurrentChatId] = useState<string | null>(() => initialNav.chatId);
 
-  const selectProject = useCallback((projectId: string) => {
+  const selectProject = useCallback((projectId: string, historyMode: 'push' | 'replace' | 'none' = 'push') => {
     setActiveProjectId(projectId);
     setCurrentProjectId(projectId);
+    if (historyMode !== 'none') {
+      updateNavQuery({ p: projectId, c: null }, historyMode);
+    }
   }, []);
 
   useEffect(() => {
@@ -123,6 +159,7 @@ function AppContent() {
 
   // Workbench & Copilot Layout State
   const [copilotOpen, setCopilotOpen] = useState<boolean>(() => {
+    if (initialNav.copilotOpen !== null) return initialNav.copilotOpen;
     try {
       const saved = localStorage.getItem('nexus_copilot_open');
       if (saved !== null) return saved === 'true';
@@ -216,6 +253,7 @@ function AppContent() {
   const [requestedCopilotTab, setRequestedCopilotTab] = useState<'chat' | 'arena' | 'vault' | 'presets' | 'telemetry' | null>(null);
   const [scopeCount, setScopeCount] = useState<number>(1);
   const [activeSecurityTab, setActiveSecurityTab] = useState<SecurityTab>(() => {
+    if (initialNav.tab) return initialNav.tab;
     try {
       const saved = localStorage.getItem('nexus_security_active_tab');
       if (isSecurityTab(saved)) return saved;
@@ -224,6 +262,53 @@ function AppContent() {
     }
     return 'dashboard';
   });
+
+  const handleSelectSecurityTab = useCallback((tab: SecurityTab) => {
+    setActiveSecurityTab(tab);
+    updateNavQuery({ tab }, 'push');
+  }, []);
+
+  const handleToggleCopilot = useCallback(() => {
+    setCopilotOpen((prev) => {
+      const next = !prev;
+      updateNavQuery({ copilot: next ? '1' : '0' }, 'push');
+      return next;
+    });
+  }, []);
+
+  const handleSelectChatId = useCallback((id: string | null) => {
+    setCurrentChatId(id);
+    updateNavQuery({ c: id }, 'push');
+  }, []);
+
+  // Normalize initial query params once via replaceState (never pushes a history entry on render).
+  const navInitializedRef = useRef(false);
+  useEffect(() => {
+    if (!navInitializedRef.current) {
+      navInitializedRef.current = true;
+      updateNavQuery(
+        {
+          tab: activeSecurityTab,
+          p: currentProjectId,
+          copilot: copilotOpen ? '1' : '0',
+        },
+        'replace'
+      );
+    }
+    const onPopState = () => {
+      const snap = readNavSnapshot(window.location.search);
+      if (snap.tab) setActiveSecurityTab(snap.tab);
+      if (snap.projectId) {
+        setActiveProjectId(snap.projectId);
+        setCurrentProjectId(snap.projectId);
+      }
+      if (snap.copilotOpen !== null) setCopilotOpen(snap.copilotOpen);
+      setCurrentChatId(snap.chatId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     try {
@@ -297,6 +382,7 @@ function AppContent() {
     const unsubscribeSecurity = eventBus.subscribe('open-security', (detail) => {
       if (isSecurityTab(detail?.tab)) {
         setActiveSecurityTab(detail.tab);
+        updateNavQuery({ tab: detail.tab }, 'push');
       }
       if (detail?.code) {
         if (detail.tab === 'decoders') {
@@ -334,8 +420,24 @@ function AppContent() {
 
   useEffect(() => {
     async function init() {
+      if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+        void navigator.storage.persist().catch(() => {});
+      }
+
       await db.init();
       runStorageMigration('default').catch(console.error);
+
+      let restoredFromDisk = false;
+      if (typeof import.meta !== 'undefined' && import.meta.env?.MODE !== 'test') {
+        const recovery = await recoverEngagementsFromDiskVault();
+        if (recovery.ok && recovery.recoveredCount > 0) {
+          restoredFromDisk = true;
+          toast(
+            'success',
+            `Recovered ${recovery.recoveredCount} engagement(s) from Disk Vault (${recovery.recoveredNames.join(', ')})`
+          );
+        }
+      }
 
       let savedProjects = await db.getProjects();
       if (savedProjects.length === 0) {
@@ -358,16 +460,26 @@ function AppContent() {
           const parsed = JSON.parse(savedSettings) as Record<string, unknown>;
           adoptLegacyKeys(parsed);
           setSettings((prev) => hydrateApiKeys({ ...prev, ...parsed } as Settings));
-          if (typeof parsed.currentProjectId === 'string') {
-            setCurrentProjectId(parsed.currentProjectId);
+          if (typeof parsed.currentProjectId === 'string' && parsed.currentProjectId.trim()) {
+            const exists = savedProjects.some((p) => p.id === parsed.currentProjectId);
+            if (exists) {
+              setActiveProjectId(parsed.currentProjectId);
+              setCurrentProjectId(parsed.currentProjectId);
+            }
           }
         } catch {
           localStorage.removeItem('nexus_settings');
         }
       }
+
+      if (restoredFromDisk) {
+        void refreshScopeCount();
+      }
     }
     init();
-  }, []);
+  }, [refreshScopeCount, toast]);
+
+  const diskVaultStatus: DiskVaultStatus = useDiskVaultAutoSync(currentProjectId, true);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme || 'dark');
@@ -554,7 +666,43 @@ function AppContent() {
     setProjects(await db.getProjects());
     selectProject(newProj.id);
     setCurrentChatId(null);
+    void syncProjectToDiskVault(newProj.id);
     toast('success', `Engagement "${name}" created`);
+  };
+
+  const handleExportActiveProject = async () => {
+    try {
+      const redactSecrets = localStorage.getItem('nexus_bundle_redact_secrets') !== 'false';
+      await exportEngagementBundle(currentProjectId, { redactSecrets });
+      toast('success', 'Exported active engagement (.nexus).');
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Project export failed.');
+    }
+  };
+
+  const handleEngagementsRestored = async (primaryProjectId?: string) => {
+    const freshProjects = await db.getProjects();
+    setProjects(freshProjects);
+    await reloadChats();
+    if (primaryProjectId && freshProjects.some((p) => p.id === primaryProjectId)) {
+      selectProject(primaryProjectId);
+      setCurrentChatId(null);
+    }
+    await refreshScopeCount();
+  };
+
+  const handleImportProjectFile = async (file: File) => {
+    try {
+      const res = await importAnyBackupFile(file);
+      await handleEngagementsRestored(res.primaryProjectId);
+      void syncProjectToDiskVault(res.primaryProjectId || currentProjectId);
+      toast(
+        'success',
+        `Imported ${res.projectName} (${res.findingsCount} findings, ${res.scopeCount} scope rules).`
+      );
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : 'Failed to import project bundle.');
+    }
   };
 
   const requestDeleteProject = () => {
@@ -584,7 +732,7 @@ function AppContent() {
     <SecurityCanvas
       key={currentProjectId}
       activeTab={activeSecurityTab}
-      onTabChange={setActiveSecurityTab}
+      onTabChange={handleSelectSecurityTab}
       onSendToAI={handleSendToAIFromSecurity}
       initialCode={securityInitialCode}
       initialDecoderInput={securityInitialDecoderInput}
@@ -597,7 +745,7 @@ function AppContent() {
   const copilotDrawer = (
     <CopilotDrawer
       currentChatId={currentChatId}
-      setCurrentChatId={setCurrentChatId}
+      setCurrentChatId={handleSelectChatId}
       chats={chats}
       currentProjectId={currentProjectId}
       engagementName={activeProjectName}
@@ -631,6 +779,7 @@ function AppContent() {
   );
 
   return (
+    <SandboxExecutionProvider projectId={currentProjectId}>
     <div className={styles.shell}>
       {/* Top Header: Workbench Branding, Engagement Switcher, Scope Badge, ⌘K, Ingest, Copilot & Settings */}
       <WorkbenchHeader
@@ -643,11 +792,14 @@ function AppContent() {
         onCreateProject={handleCreateProject}
         onDeleteProject={requestDeleteProject}
         canDeleteProject={currentProjectId !== 'default' && projects.length > 1}
+        onExportProject={() => void handleExportActiveProject()}
+        onImportProjectFile={(file) => void handleImportProjectFile(file)}
+        diskVaultStatus={diskVaultStatus}
         activeTab={activeSecurityTab}
-        onTabChange={setActiveSecurityTab}
+        onTabChange={handleSelectSecurityTab}
         scopeCount={scopeCount}
         copilotOpen={copilotOpen}
-        onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
+        onToggleCopilot={handleToggleCopilot}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenIngest={() => setArtifactIngestOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -719,26 +871,32 @@ function AppContent() {
         )}
       </main>
 
-      <VoiceOverlay
-        isActive={voiceOverlay.active}
-        type={voiceOverlay.type}
-        text={voiceOverlay.text}
-        transcript={voiceOverlay.type === 'stt' ? voice.interimTranscript || voice.transcript : ''}
-        onClose={() => {
-          if (voice.isListening) voice.stopListening();
-          if (voice.isSpeaking) voice.stopSpeaking();
-          setVoiceOverlay({ active: false, type: null, text: '' });
-        }}
-      />
+      {voiceOverlay.active && (
+        <Suspense fallback={null}>
+          <VoiceOverlay
+            isActive={voiceOverlay.active}
+            type={voiceOverlay.type}
+            text={voiceOverlay.text}
+            transcript={voiceOverlay.type === 'stt' ? voice.interimTranscript || voice.transcript : ''}
+            onClose={() => {
+              if (voice.isListening) voice.stopListening();
+              if (voice.isSpeaking) voice.stopSpeaking();
+              setVoiceOverlay({ active: false, type: null, text: '' });
+            }}
+          />
+        </Suspense>
+      )}
 
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsModal
             settings={settings}
+            currentProjectId={currentProjectId}
             onSave={saveSettings}
             onClose={() => setSettingsOpen(false)}
             onClearChats={handleDeleteAll}
             reloadChats={reloadChats}
+            onEngagementsRestored={handleEngagementsRestored}
             availableVoices={voice.availableVoices}
           />
         </Suspense>
@@ -762,25 +920,33 @@ function AppContent() {
         />
       )}
 
-      <CommandPalette
-        isOpen={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        onNewChat={handleNewChat}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenIngest={() => setArtifactIngestOpen(true)}
-        onToggleTheme={() => {
-          const next = settings.theme === 'dark' ? 'light' : 'dark';
-          saveSettings({ theme: next });
-        }}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            isOpen={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            onNewChat={handleNewChat}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenIngest={() => setArtifactIngestOpen(true)}
+            onToggleTheme={() => {
+              const next = settings.theme === 'dark' ? 'light' : 'dark';
+              saveSettings({ theme: next });
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ArtifactIngestModal
-        isOpen={artifactIngestOpen}
-        onClose={() => setArtifactIngestOpen(false)}
-        onSuccess={(summary) => {
-          toast('success', `Artifact Ingested: ${summary}`);
-        }}
-      />
+      {artifactIngestOpen && (
+        <Suspense fallback={null}>
+          <ArtifactIngestModal
+            isOpen={artifactIngestOpen}
+            onClose={() => setArtifactIngestOpen(false)}
+            onSuccess={(summary) => {
+              toast('success', `Artifact Ingested: ${summary}`);
+            }}
+          />
+        </Suspense>
+      )}
 
       {quickHudOpen && (
         <Suspense fallback={null}>
@@ -805,6 +971,10 @@ function AppContent() {
         projectId={currentProjectId}
         onSendToAI={handleSendToAIFromSecurity}
       />
+
+      {/* Single-icon floating launcher: slides up Notes & Sandbox Terminal */}
+      <FloatingDock onSendToAI={handleSendToAIFromSecurity} />
     </div>
+    </SandboxExecutionProvider>
   );
 }

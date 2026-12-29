@@ -1,6 +1,12 @@
 import type { OpenAIEndpoint, Settings } from '../types';
 
 const SESSION_KEY = 'nexus_api_keys';
+/**
+ * Device-level mirror of the same payload. sessionStorage dies with the tab, so without
+ * this mirror every browser restart forgets the keys while the (keyless) endpoint list
+ * survives in `nexus_settings` — leaving endpoints configured but unauthorized.
+ */
+const PERSIST_KEY = 'nexus_api_keys';
 
 export interface ApiKeys {
   openaiApiKey: string;
@@ -10,10 +16,9 @@ export interface ApiKeys {
 // Fallback for browsers that block sessionStorage (private mode / embedded webviews).
 let memoryKeys: ApiKeys | null = null;
 
-function readKeys(): ApiKeys | null {
+function parseKeys(raw: string | null): ApiKeys | null {
+  if (!raw) return null;
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return memoryKeys;
     const parsed = JSON.parse(raw) as Partial<ApiKeys>;
     return {
       openaiApiKey: typeof parsed.openaiApiKey === 'string' ? parsed.openaiApiKey : '',
@@ -25,8 +30,25 @@ function readKeys(): ApiKeys | null {
           : {},
     };
   } catch {
-    return memoryKeys;
+    return null;
   }
+}
+
+function readKeys(): ApiKeys | null {
+  // Prefer the live tab's sessionStorage, then the device-level localStorage mirror.
+  try {
+    const session = parseKeys(sessionStorage.getItem(SESSION_KEY));
+    if (session) return session;
+  } catch {
+    // sessionStorage unavailable (private mode / embedded webviews)
+  }
+  try {
+    const persisted = parseKeys(localStorage.getItem(PERSIST_KEY));
+    if (persisted) return persisted;
+  } catch {
+    // localStorage unavailable
+  }
+  return memoryKeys;
 }
 
 function writeKeys(keys: ApiKeys): void {
@@ -35,6 +57,11 @@ function writeKeys(keys: ApiKeys): void {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(keys));
   } catch {
     // Memory fallback still keeps keys available for this page session.
+  }
+  try {
+    localStorage.setItem(PERSIST_KEY, JSON.stringify(keys));
+  } catch {
+    // ignore
   }
 }
 
@@ -89,6 +116,11 @@ export function clearApiKeys(): void {
   memoryKeys = null;
   try {
     sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(PERSIST_KEY);
   } catch {
     // ignore
   }

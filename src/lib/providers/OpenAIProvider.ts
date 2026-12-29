@@ -54,6 +54,32 @@ export function buildEndpointAuthHeaders(baseUrl: string, apiKey?: string): Reco
   return { Authorization: `Bearer ${trimmed}` };
 }
 
+/**
+ * Dev-only transport rewrite: remote endpoints are relayed through the Vite dev server
+ * (`/__nexus/relay/<base64url-target>`) so the browser never issues a cross-origin
+ * request. This sidesteps missing CORS headers on self-hosted model servers while the
+ * user-facing Base URL stays exactly what they typed (e.g. a rotating trycloudflare URL).
+ */
+export function toTransportBaseUrl(baseUrl: string): string {
+  const clean = normalizeOpenAIBaseUrl(baseUrl);
+  if (!clean) return clean;
+  if (!import.meta.env?.DEV) return clean;
+  if (import.meta.env?.MODE === 'test') return clean;
+  if (typeof window === 'undefined') return clean;
+  if (classifyEndpointLocality(clean) === 'local') return clean;
+  return `${window.location.origin}/__nexus/relay/${encodeRelayTarget(clean)}`;
+}
+
+/** Encodes a relay target as unpadded base64url so it can travel in a URL path segment. */
+export function encodeRelayTarget(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 function buildProbeCandidateBaseUrls(rawBaseUrl: string): string[] {
   const norm = normalizeOpenAIBaseUrl(rawBaseUrl);
   if (!norm) return [];
@@ -180,7 +206,7 @@ async function runSingleProbePass(
   signal?: AbortSignal
 ): Promise<
   | { ok: true; models: AvailableModel[]; resolvedBaseUrl: string }
-  | { ok: false; lastHttpStatus?: number; lastError?: unknown; non404Url?: string }
+  | { ok: false; lastHttpStatus?: number; lastError?: unknown; non404Url?: string; serverMessage?: string }
 > {
   let lastHttpStatus: number | undefined;
   let lastError: unknown;
@@ -192,7 +218,7 @@ async function runSingleProbePass(
 
     const headers = buildEndpointAuthHeaders(candidate, ep.apiKey);
     try {
-      const res = await fetchWithTimeout(`${candidate}/models`, { headers }, timeoutMs, signal);
+      const res = await fetchWithTimeout(`${toTransportBaseUrl(candidate)}/models`, { headers }, timeoutMs, signal);
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { data?: unknown[] };
         return {
@@ -206,7 +232,7 @@ async function runSingleProbePass(
       // Fall back to Ollama's native `/api/tags` when hitting an Ollama server whose `/models` path returned 404
       if (res.status === 404 && isOllamaLikeEndpoint(ep, candidate)) {
         const rootUrl = candidate.replace(/\/v1$/i, '');
-        const tagRes = await fetchWithTimeout(`${rootUrl}/api/tags`, {}, Math.min(timeoutMs, 4000), signal);
+        const tagRes = await fetchWithTimeout(`${toTransportBaseUrl(rootUrl)}/api/tags`, {}, Math.min(timeoutMs, 4000), signal);
         if (tagRes.ok) {
           const json = (await tagRes.json().catch(() => ({}))) as { models?: unknown[] };
           return {
@@ -217,7 +243,15 @@ async function runSingleProbePass(
         }
       }
       if (res.status !== 404) {
-        return { ok: false, lastHttpStatus: res.status, non404Url: candidate };
+        // Surface the upstream's JSON error text (e.g. relay 502 / auth failures) instead of a bare status.
+        let serverMessage: string | undefined;
+        try {
+          const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+          serverMessage = body?.error?.message;
+        } catch {
+          // non-JSON error bodies are ignored
+        }
+        return { ok: false, lastHttpStatus: res.status, non404Url: candidate, serverMessage };
       }
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -249,6 +283,19 @@ export async function probeOpenAIEndpoint(
     return { ok: false, latencyMs: 0, models: [], resolvedBaseUrl: '', reason: 'Invalid endpoint Base URL' };
   }
 
+  // Legacy guidance: the manual `/qwen-api` dev proxy was replaced by the automatic relay,
+  // so a Base URL still pointing at it would silently hit Vite's SPA fallback.
+  if (import.meta.env?.DEV && import.meta.env?.MODE !== 'test' && /\/qwen-api(\/|$)/i.test(ep.baseUrl)) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      models: [],
+      resolvedBaseUrl: ep.baseUrl,
+      reason:
+        'This Base URL uses the removed /qwen-api dev proxy. Use the server URL directly (e.g. https://xxx.trycloudflare.com/v1) — remote endpoints are relayed automatically in dev.',
+    };
+  }
+
   const startTime = performance.now();
   let pass = await runSingleProbePass(ep, candidates, timeoutMs, options?.signal);
 
@@ -268,7 +315,7 @@ export async function probeOpenAIEndpoint(
       models: [],
       resolvedBaseUrl: pass.non404Url,
       httpStatus: pass.lastHttpStatus,
-      reason: `HTTP ${pass.lastHttpStatus}`,
+      reason: pass.serverMessage ? `HTTP ${pass.lastHttpStatus}: ${pass.serverMessage}` : `HTTP ${pass.lastHttpStatus}`,
     };
   }
 
@@ -731,7 +778,7 @@ export class OpenAIProvider implements AIProvider {
 
     let response: Response;
     try {
-      response = await fetch(`${cleanBaseUrl}/chat/completions`, {
+      response = await fetch(`${toTransportBaseUrl(cleanBaseUrl)}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -787,7 +834,8 @@ export class OpenAIProvider implements AIProvider {
         );
       }
       if (response.status >= 500) {
-        throw new Error(`Server error (${response.status}) at ${targetBaseUrl}.`);
+        const detail = typeof msg === 'string' && msg && msg !== `HTTP ${response.status}` ? `: ${msg}` : '.';
+        throw new Error(`Server error (${response.status}) at ${targetBaseUrl}${detail}`);
       }
       throw new Error(msg);
     }

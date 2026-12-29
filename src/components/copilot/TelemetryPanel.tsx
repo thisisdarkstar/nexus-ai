@@ -1,5 +1,17 @@
-import { Activity, Cpu, SlidersHorizontal, Info } from 'lucide-react';
+import { useState } from 'react';
+import { Activity, Cpu, SlidersHorizontal, Info, Trash2, BookOpen, ShieldCheck } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
+import {
+  getLessonsMode,
+  loadLessons,
+  setLessonsMode,
+  type LessonsMode,
+} from '../../services/lessons/lessonsStore';
+import {
+  clearLlmCallRecords,
+  loadLlmCallRecords,
+} from '../../services/telemetry/llmRecordStore';
+import { loadAlwaysAllowPrefixes } from '../../core/policy/CommandApprovalGuard';
 import type { Settings } from '../../types';
 import styles from './CopilotDrawer.module.css';
 
@@ -29,6 +41,11 @@ export default function TelemetryPanel({
   contextPercent,
   onSettingsChange,
 }: TelemetryPanelProps) {
+  const [lessonsMode, setLessonsModeState] = useState<LessonsMode>(() => getLessonsMode());
+  const [callRecords, setCallRecords] = useState(() => loadLlmCallRecords());
+  const lessonCount = loadLessons().filter((l) => !l.retired).length;
+  const allowPrefixes = loadAlwaysAllowPrefixes();
+
   return (
     <div className={styles.subTabContent}>
       <div className={styles.telemetryCard}>
@@ -202,6 +219,142 @@ export default function TelemetryPanel({
           />
         </div>
       </div>
+
+      <div className={styles.telemetryCard}>
+        <div className={styles.telemetryCardTitle}>
+          <BookOpen size={15} color="#a855f7" />
+          <span>Evidence-Gated Lessons ({lessonCount} active)</span>
+        </div>
+        <div className={styles.telemetryControlRow}>
+          <div className={styles.telemetryControlLabel}>
+            <span>RSI Lessons Mode</span>
+            <strong style={{ textTransform: 'uppercase', color: '#c4b5fd' }}>{lessonsMode}</strong>
+          </div>
+          <CustomSelect<LessonsMode>
+            value={lessonsMode}
+            onChange={(val) => {
+              setLessonsMode(val);
+              setLessonsModeState(val);
+            }}
+            options={[
+              { value: 'off', label: 'Off (default)' },
+              { value: 'shadow', label: 'Shadow (log only)' },
+              { value: 'inject', label: 'Inject into Copilot prompt' },
+            ]}
+            ariaLabel="RSI Lessons mode"
+            style={{ width: '100%' }}
+          />
+        </div>
+      </div>
+
+      <div className={styles.telemetryCard}>
+        <div
+          className={styles.telemetryCardTitle}
+          style={{ justifyContent: 'space-between', width: '100%' }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Activity size={15} color="#34d399" />
+            <span>AI Call Log ({callRecords.length})</span>
+          </span>
+          <div style={{ display: 'inline-flex', gap: '0.3rem' }}>
+            <button
+              type="button"
+              onClick={() => setCallRecords(loadLlmCallRecords())}
+              style={{
+                fontSize: '0.66rem',
+                padding: '2px 6px',
+                borderRadius: '4px',
+                background: 'rgba(56,189,248,0.12)',
+                border: '1px solid rgba(56,189,248,0.28)',
+                color: '#7dd3fc',
+                cursor: 'pointer',
+              }}
+            >
+              Refresh
+            </button>
+            {callRecords.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearLlmCallRecords();
+                  setCallRecords([]);
+                }}
+                aria-label="Clear AI call log"
+                style={{
+                  background: 'transparent',
+                  border: '1px solid rgba(239,68,68,0.3)',
+                  borderRadius: '4px',
+                  color: '#fca5a5',
+                  padding: '2px 5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+        </div>
+        {callRecords.length === 0 ? (
+          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+            No recorded LLM calls yet. Calls are logged with secrets scrubbed automatically.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', maxHeight: '180px', overflowY: 'auto' }}>
+            {callRecords.slice(0, 12).map((rec) => (
+              <div
+                key={rec.id}
+                style={{
+                  padding: '0.35rem 0.45rem',
+                  borderRadius: '6px',
+                  background: 'rgba(2, 6, 23, 0.45)',
+                  border: '1px solid rgba(148, 163, 184, 0.14)',
+                  fontSize: '0.68rem',
+                  color: '#cbd5e1',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.4rem' }}>
+                  <strong style={{ color: rec.status === 'ok' ? '#6ee7b7' : '#fca5a5' }}>
+                    {rec.model} ({rec.status})
+                  </strong>
+                  <span>
+                    {rec.latencyMs}ms · {rec.promptTokensEst}→{rec.outputTokensEst} tok
+                  </span>
+                </div>
+                <div style={{ color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {rec.promptExcerpt}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {allowPrefixes.length > 0 && (
+        <div className={styles.telemetryCard}>
+          <div className={styles.telemetryCardTitle}>
+            <ShieldCheck size={15} color="#10b981" />
+            <span>Always-Allow Command Prefixes</span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+            {allowPrefixes.map((p) => (
+              <span
+                key={p}
+                style={{
+                  fontSize: '0.68rem',
+                  fontFamily: 'monospace',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  border: '1px solid rgba(16, 185, 129, 0.28)',
+                  color: '#6ee7b7',
+                }}
+              >
+                {p}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className={styles.telemetryNote}>
         <div

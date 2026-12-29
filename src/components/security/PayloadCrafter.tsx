@@ -1,4 +1,6 @@
+import { eventBus } from '../../core/bus/EventBus';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { useState, useMemo, useEffect } from 'react';
 import {
   Terminal,
@@ -9,14 +11,16 @@ import {
   Flame,
   Globe,
   Radio,
+  Database,
 } from 'lucide-react';
+import BountyPayloadLibraryPanel from './BountyPayloadLibraryPanel';
 import styles from './PayloadCrafter.module.css';
 
 interface PayloadCrafterProps {
   onSendToAI: (prompt: string) => void;
 }
 
-type PayloadCategory = 'shells' | 'ssrf' | 'ssti' | 'waf_cmd' | 'listeners';
+type PayloadCategory = 'shells' | 'ssrf' | 'ssti' | 'waf_cmd' | 'listeners' | 'bounty_library';
 type EncodingType = 'raw' | 'base64' | 'url' | 'hex';
 
 const LHOST_STORAGE_KEY = 'nexus_security_lhost';
@@ -45,9 +49,30 @@ export default function PayloadCrafter({ onSendToAI }: PayloadCrafterProps) {
       console.error(e);
     }
   }, [lport]);
-  const [activeCategory, setActiveCategory] = useState<PayloadCategory>('shells');
+  const [initialPendingCategory] = useState<string | null>(() =>
+    workbenchBridge.peekPendingPayloadCategory()
+  );
+  const [activeCategory, setActiveCategory] = useState<PayloadCategory>(() =>
+    initialPendingCategory ? 'bounty_library' : 'shells'
+  );
+  const [requestedBountyCategory, setRequestedBountyCategory] = useState<{
+    category: string;
+    nonce: number;
+  } | null>(() =>
+    initialPendingCategory ? { category: initialPendingCategory, nonce: 1 } : null
+  );
   const [encoding, setEncoding] = useState<EncodingType>('raw');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Clear the peeked category after mount so StrictMode double-init never drops it.
+    workbenchBridge.consumePendingPayloadCategory();
+    return eventBus.subscribe('bounty:open-payload-category', ({ category }) => {
+      workbenchBridge.consumePendingPayloadCategory();
+      setActiveCategory('bounty_library');
+      setRequestedBountyCategory({ category, nonce: Date.now() });
+    });
+  }, []);
 
   const encodeString = (str: string, enc: EncodingType, type: 'bash' | 'powershell' | 'general' = 'general'): string => {
     if (enc === 'raw') return str;
@@ -285,43 +310,45 @@ Please provide:
   return (
     <div className={styles.payloadContainer}>
       {/* Top Configuration Strip */}
-      <div className={styles.configStrip}>
-        <div className={styles.inputGroup}>
-          <span className={styles.inputLabel}>LHOST (IP):</span>
-          <input
-            className={styles.input}
-            value={lhost}
-            onChange={(e) => setLhost(e.target.value)}
-            placeholder="10.10.14.x"
-          />
-        </div>
+      {activeCategory !== 'bounty_library' && (
+        <div className={styles.configStrip}>
+          <div className={styles.inputGroup}>
+            <span className={styles.inputLabel}>LHOST (IP):</span>
+            <input
+              className={styles.input}
+              value={lhost}
+              onChange={(e) => setLhost(e.target.value)}
+              placeholder="10.10.14.x"
+            />
+          </div>
 
-        <div className={styles.inputGroup}>
-          <span className={styles.inputLabel}>LPORT:</span>
-          <input
-            className={styles.input}
-            value={lport}
-            onChange={(e) => setLport(e.target.value)}
-            placeholder="4444"
-            style={{ width: '80px' }}
-          />
-        </div>
+          <div className={styles.inputGroup}>
+            <span className={styles.inputLabel}>LPORT:</span>
+            <input
+              className={styles.input}
+              value={lport}
+              onChange={(e) => setLport(e.target.value)}
+              placeholder="4444"
+              style={{ width: '80px' }}
+            />
+          </div>
 
-        <div className={styles.inputGroup} style={{ marginLeft: 'auto' }}>
-          <span className={styles.inputLabel}>Encoding:</span>
-          <div className={styles.tabGroup}>
-            {(['raw', 'base64', 'url', 'hex'] as const).map((enc) => (
-              <button
-                key={enc}
-                className={`${styles.subTab} ${encoding === enc ? styles.active : ''}`}
-                onClick={() => setEncoding(enc)}
-              >
-                {enc.toUpperCase()}
-              </button>
-            ))}
+          <div className={styles.inputGroup} style={{ marginLeft: 'auto' }}>
+            <span className={styles.inputLabel}>Encoding:</span>
+            <div className={styles.tabGroup}>
+              {(['raw', 'base64', 'url', 'hex'] as const).map((enc) => (
+                <button
+                  key={enc}
+                  className={`${styles.subTab} ${encoding === enc ? styles.active : ''}`}
+                  onClick={() => setEncoding(enc)}
+                >
+                  {enc.toUpperCase()}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Categories Bar */}
       <div className={styles.topBar}>
@@ -356,6 +383,12 @@ Please provide:
           >
             <ShieldAlert size={12} /> WAF Bypasses
           </button>
+          <button
+            className={`${styles.subTab} ${activeCategory === 'bounty_library' ? styles.active : ''}`}
+            onClick={() => setActiveCategory('bounty_library')}
+          >
+            <Database size={12} /> Bounty Library (33.5k+)
+          </button>
         </div>
 
         <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAIExploit}>
@@ -363,8 +396,19 @@ Please provide:
         </button>
       </div>
 
-      {/* Grid of Payloads */}
-      <div className={styles.grid}>
+      {/* Grid of Payloads or Full 33.5k+ BountyChecklist Library */}
+      {activeCategory === 'bounty_library' ? (
+        <BountyPayloadLibraryPanel
+          key={
+            requestedBountyCategory
+              ? `${requestedBountyCategory.category}-${requestedBountyCategory.nonce}`
+              : 'default'
+          }
+          onSendToAI={onSendToAI}
+          requestedCategory={requestedBountyCategory?.category}
+        />
+      ) : (
+        <div className={styles.grid}>
         {activeCategory === 'shells' &&
           reverseShells.map((item) => {
             const finalPayload = encodeString(item.payload, encoding, item.type);
@@ -456,7 +500,8 @@ Please provide:
               </div>
             );
           })}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

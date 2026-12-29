@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useMemo } from 'react';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
 import {
   Play,
   Square,
@@ -13,6 +14,7 @@ import {
 import CustomSelect from '../common/CustomSelect';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
 import { usePyodide, SECURITY_SCRIPT_PRESETS } from '../../lib/sandbox/usePyodide';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import styles from './SandboxTerminal.module.css';
 
 interface SandboxTerminalProps {
@@ -47,23 +49,18 @@ export default function SandboxTerminal({
   });
 
   const [code, setCode] = useState(
-    initialCode || savedSandbox.code || SECURITY_SCRIPT_PRESETS[0].code
+    initialCode || savedSandbox.code || ''
   );
   const [selectedPreset, setSelectedPreset] = useState(
-    savedSandbox.selectedPreset || SECURITY_SCRIPT_PRESETS[0].id
+    savedSandbox.selectedPreset || ''
   );
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(
-        SANDBOX_STORAGE_KEY,
-        JSON.stringify({ code, selectedPreset })
-      );
-    } catch {
-      // ignore storage errors
-    }
-  }, [code, selectedPreset]);
+  const persistedSandbox = useMemo(
+    () => ({ code, selectedPreset }),
+    [code, selectedPreset]
+  );
+  useDebouncedProjectStorage(SANDBOX_STORAGE_KEY, persistedSandbox, 250);
 
   const [prevInitialCode, setPrevInitialCode] = useState(initialCode);
   if (initialCode && initialCode !== prevInitialCode) {
@@ -102,8 +99,23 @@ export default function SandboxTerminal({
               handleSelectPreset(val);
             }}
             options={presets.map((p) => ({ value: p.id, label: `${p.name} (${p.category})` }))}
+            placeholder="Load preset script..."
             style={{ minWidth: '240px' }}
           />
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => {
+              const first = SECURITY_SCRIPT_PRESETS[0];
+              if (first) {
+                setSelectedPreset(first.id);
+                setCode(first.code);
+              }
+            }}
+            title="Load sample Python script"
+          >
+            <RotateCcw size={12} /> Sample Data
+          </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -120,13 +132,20 @@ export default function SandboxTerminal({
               <Loader2 size={12} className="animate-spin" /> Initializing Sandbox...
             </span>
           )}
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => workbenchBridge.openTerminal()}
+          >
+            <TerminalIcon size={13} /> Open Terminal
+          </button>
         </div>
       </div>
 
       {/* Python Code Input Area */}
       <div className={styles.editorArea}>
         <div className={styles.editorHeader}>
-          <span>🐍 Python 3.12 (Browser WebAssembly Worker - isolates UI thread only, inherits browser origin network)</span>
+          <span>Python 3.12 · runs in a browser WebAssembly worker</span>
           <span style={{ fontSize: '0.7rem' }}>Ctrl+Enter to Execute</span>
         </div>
         <textarea
@@ -174,7 +193,10 @@ export default function SandboxTerminal({
           )}
           <button
             className={styles.btn}
-            onClick={() => setCode('')}
+            onClick={() => {
+              setCode('');
+              setSelectedPreset('');
+            }}
             title="Clear code editor"
           >
             <RotateCcw size={13} /> Clear Code

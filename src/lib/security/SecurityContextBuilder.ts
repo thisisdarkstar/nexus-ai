@@ -5,6 +5,13 @@ import { estimateTokens } from '../tokens';
 import { SECURITY_TAB_META } from './tabRegistry';
 import { redactSensitiveContextText, securityFocusStore, type ModuleFocusSnapshot } from './securityFocusStore';
 import { resolveVerificationStatus } from './verificationStatus';
+import {
+  extractLessonsFromFindings,
+  formatLessonsPromptBlock,
+  getLessonsMode,
+  loadLessons,
+  saveLessons,
+} from '../../services/lessons/lessonsStore';
 import type {
   ReconAsset,
   ScopeItem,
@@ -146,7 +153,9 @@ export class SecurityContextBuilder {
       });
     }
     if (isActiveProject) {
-      const localChecks = readLocalJson<SecurityChecklistItem[]>('nexus_security_checklist', []);
+      const localPlural = readLocalJson<SecurityChecklistItem[]>('nexus_security_checklists', []);
+      const localSingular = readLocalJson<SecurityChecklistItem[]>('nexus_security_checklist', []);
+      const localChecks = localPlural.length > 0 ? localPlural : localSingular;
       if (Array.isArray(localChecks)) {
         for (const c of localChecks) {
           if (c && c.id) {
@@ -312,6 +321,20 @@ export class SecurityContextBuilder {
           parts.push(summaryLine);
           usedTokens += estimateTokens(summaryLine);
         }
+      }
+    }
+
+    // P4 - Evidence-Gated Lessons Learned (ARTEX rsi-lessons pattern)
+    const lessonsMode = getLessonsMode();
+    if (lessonsMode !== 'off' && snapshot.findings.length > 0) {
+      const updatedLessons = extractLessonsFromFindings(loadLessons(), snapshot.findings);
+      saveLessons(updatedLessons);
+      const lessonBlock = formatLessonsPromptBlock(updatedLessons);
+      if (lessonBlock && lessonsMode === 'inject' && usedTokens + estimateTokens(lessonBlock) <= maxTokens) {
+        parts.push(lessonBlock);
+        usedTokens += estimateTokens(lessonBlock);
+      } else if (lessonBlock && lessonsMode === 'shadow') {
+        console.debug('[LessonsShadow] Would inject:', lessonBlock);
       }
     }
 

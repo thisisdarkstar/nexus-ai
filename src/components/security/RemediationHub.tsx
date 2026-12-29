@@ -14,6 +14,7 @@ import {
   Layers,
   Download,
   Copy,
+  RotateCcw,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
@@ -27,7 +28,7 @@ interface RemediationHubProps {
   onSendToAI: (prompt: string) => void;
 }
 
-const DEFAULT_FINDINGS: VulnerabilityFinding[] = [
+const SAMPLE_FINDINGS: VulnerabilityFinding[] = [
   {
     id: 'f-sqli-01',
     title: 'SQL Injection in User Search Parameter',
@@ -166,10 +167,7 @@ function readLocalReportFindings(): VulnerabilityFinding[] {
 }
 
 export default function RemediationHub({ onSendToAI }: RemediationHubProps) {
-  const [findings, setFindings] = useState<VulnerabilityFinding[]>(() => {
-    const local = readLocalReportFindings();
-    return local.length > 0 ? local : DEFAULT_FINDINGS;
-  });
+  const [findings, setFindings] = useState<VulnerabilityFinding[]>(() => readLocalReportFindings());
 
   const syncFromStores = useCallback(async () => {
     try {
@@ -309,6 +307,17 @@ Please provide:
           <Wrench size={16} color="#10b981" />
           <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>Remediation Workspace & Verification Hub</span>
         </div>
+        <button
+          type="button"
+          className={styles.btn}
+          onClick={() => {
+            setFindings(SAMPLE_FINDINGS);
+            setSelectedId(SAMPLE_FINDINGS[0].id);
+          }}
+          title="Load sample remediation findings (preview only)"
+        >
+          <RotateCcw size={12} /> Sample Data
+        </button>
       </div>
 
       <div className={styles.metricsStrip}>
@@ -591,6 +600,16 @@ Please provide:
             <span style={{ fontSize: '0.78rem' }}>
               Import a security scan artifact or file findings in Report Studio to begin remediation tracking.
             </span>
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnPrimary}`}
+              onClick={() => {
+                setFindings(SAMPLE_FINDINGS);
+                setSelectedId(SAMPLE_FINDINGS[0].id);
+              }}
+            >
+              Load Sample Findings
+            </button>
           </div>
         )}
       </div>

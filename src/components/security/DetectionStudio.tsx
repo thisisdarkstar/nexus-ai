@@ -1,5 +1,6 @@
 import { projectLocalStorage } from '../../core/storage/projectStorage';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
 import {
   Sparkles,
   Copy,
@@ -106,28 +107,15 @@ const SIGMA_STORAGE_KEY = 'nexus_security_sigma';
 export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
   const [activeTab, setActiveTab] = useState<'yara' | 'sigma' | 'stride'>('yara');
   const [yaraCode, setYaraCode] = useState(() => {
-    return projectLocalStorage.getItem(YARA_STORAGE_KEY) || SAMPLE_YARA;
+    return projectLocalStorage.getItem(YARA_STORAGE_KEY) ?? '';
   });
   const [sigmaCode, setSigmaCode] = useState(() => {
-    return projectLocalStorage.getItem(SIGMA_STORAGE_KEY) || SAMPLE_SIGMA;
+    return projectLocalStorage.getItem(SIGMA_STORAGE_KEY) ?? '';
   });
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(YARA_STORAGE_KEY, yaraCode);
-    } catch (e) {
-      console.error(e);
-    }
-  }, [yaraCode]);
-
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(SIGMA_STORAGE_KEY, sigmaCode);
-    } catch (e) {
-      console.error(e);
-    }
-  }, [sigmaCode]);
+  useDebouncedProjectStorage(YARA_STORAGE_KEY, yaraCode, 250);
+  useDebouncedProjectStorage(SIGMA_STORAGE_KEY, sigmaCode, 250);
 
   const ruleCode = activeTab === 'yara' ? yaraCode : sigmaCode;
   const setRuleCode = (val: string) => {
@@ -135,9 +123,14 @@ export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
     else setSigmaCode(val);
   };
 
-  const handleResetCurrent = () => {
+  const handleLoadSample = () => {
     if (activeTab === 'yara') setYaraCode(SAMPLE_YARA);
     if (activeTab === 'sigma') setSigmaCode(SAMPLE_SIGMA);
+  };
+
+  const handleClearCurrent = () => {
+    if (activeTab === 'yara') setYaraCode('');
+    if (activeTab === 'sigma') setSigmaCode('');
   };
 
   const handleTabSwitch = (tab: 'yara' | 'sigma' | 'stride') => {
@@ -188,7 +181,11 @@ export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
         </div>
 
         {activeTab !== 'stride' && (
-          <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAIRequest}>
+          <button
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            onClick={handleAIRequest}
+            disabled={!ruleCode.trim()}
+          >
             <Sparkles size={13} />
             {activeTab === 'yara' ? 'Review with Detection AI' : 'Convert to Splunk / KQL'}
           </button>
@@ -239,17 +236,25 @@ export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
               <button
                 className={styles.btn}
                 style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
-                onClick={handleCopy}
+                onClick={handleLoadSample}
               >
-                {copied ? <Check size={11} /> : <Copy size={11} />}
-                {copied ? 'Copied' : 'Copy'}
+                <RotateCcw size={11} /> Sample Data
               </button>
               <button
                 className={styles.btn}
                 style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
-                onClick={handleResetCurrent}
+                onClick={handleClearCurrent}
               >
-                <RotateCcw size={11} /> Reset
+                Clear
+              </button>
+              <button
+                className={styles.btn}
+                style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
+                onClick={handleCopy}
+                disabled={!ruleCode.trim()}
+              >
+                {copied ? <Check size={11} /> : <Copy size={11} />}
+                {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
           </div>
@@ -257,6 +262,11 @@ export default function DetectionStudio({ onSendToAI }: DetectionStudioProps) {
             className={styles.codeArea}
             value={ruleCode}
             onChange={(e) => setRuleCode(e.target.value)}
+            placeholder={
+              activeTab === 'yara'
+                ? '// Paste a YARA rule here or click "Sample Data"...'
+                : '# Paste a Sigma YAML rule here or click "Sample Data"...'
+            }
             spellCheck={false}
           />
         </div>

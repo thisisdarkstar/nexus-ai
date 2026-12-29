@@ -5,7 +5,8 @@ import { eventBus } from '../../core/bus/EventBus';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { redactSensitiveContextText, securityFocusStore } from '../../lib/security/securityFocusStore';
 import { exportExchangesToHar, parseHarToExchanges } from '../../services/traffic/HarService';
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useDeferredValue } from 'react';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
 import {
   Play,
   Sparkles,
@@ -18,6 +19,19 @@ import CustomSelect from '../common/CustomSelect';
 import HttpRightPane from './HttpRightPane';
 import { replayService } from '../../services/ReplayService';
 import { runnerClient } from '../../services/companion/RunnerClient';
+import {
+  applyMandatoryHeaders,
+  loadHuntingProfile,
+  type HuntingProfile,
+} from '../../services/bounty/huntingProfileStore';
+import {
+  applyRequestRewriteRules,
+  applyResponseRewriteRules,
+  loadRewriteRules,
+  saveRewriteRules,
+  type RewriteRule,
+} from '../../services/traffic/rewriteRules';
+import { injectPayloadIntoRawHttp } from '../../lib/security/httpTestingEngines';
 import type { HttpMethod, ExecutionRequest } from '../../core/policy/ExecutionPolicyGuard';
 import {
   analyzeHttpSecurity,
@@ -92,25 +106,21 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
   const [rawText, setRawText] = useState<string>(() => {
     try {
       const saved = projectLocalStorage.getItem(HTTP_REQUEST_STORAGE_KEY);
-      if (saved) return saved;
+      if (saved !== null) return saved;
     } catch (e) {
       console.error('Failed to load http request from localStorage:', e);
     }
-    return PRESET_REQUESTS.auth_login;
+    return '';
   });
 
   const [leftTab, setLeftTab] = useState<'raw' | 'headers' | 'params' | 'body' | 'cookies'>('raw');
-  const [rightTab, setRightTab] = useState<'response' | 'history' | 'code' | 'security' | 'fuzz'>('response');
+  const [rightTab, setRightTab] = useState<'response' | 'auth_diff' | 'history' | 'code' | 'security' | 'fuzz' | 'rules'>('response');
   const [responseView, setResponseView] = useState<'body' | 'headers' | 'diff'>('body');
   const [historyEntries, setHistoryEntries] = useState<StorageHttpExchange[]>([]);
+  const [huntingProfile, setHuntingProfile] = useState<HuntingProfile>(() => loadHuntingProfile());
+  const [rewriteRules, setRewriteRules] = useState<RewriteRule[]>(() => loadRewriteRules());
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(HTTP_REQUEST_STORAGE_KEY, rawText);
-    } catch (e) {
-      console.error('Failed to save http request to localStorage:', e);
-    }
-  }, [rawText]);
+  useDebouncedProjectStorage(HTTP_REQUEST_STORAGE_KEY, rawText, 250);
 
   useEffect(() => {
     const loadHistory = async () => {
@@ -130,15 +140,32 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
         setLeftTab('raw');
       }
     });
+    const unsubInject = eventBus.subscribe('workbench:inject-http-payload', ({ payload }) => {
+      setRawText((prev) => injectPayloadIntoRawHttp(prev, payload, 'raw').rawHttp);
+      setLeftTab('raw');
+    });
+    const unsubProfile = eventBus.subscribe('bounty:hunting-profile', ({ profile, projectId }) => {
+      if (!projectId || projectId === getActiveProjectId()) {
+        setHuntingProfile(profile);
+      }
+    });
+    const unsubSwitch = eventBus.subscribe('project:switched', () => {
+      setHuntingProfile(loadHuntingProfile());
+      setRewriteRules(loadRewriteRules());
+      void loadHistory();
+    });
     return () => {
       unsubImport();
       unsubHttp();
+      unsubInject();
+      unsubProfile();
+      unsubSwitch();
     };
   }, []);
   const [codeLang, setCodeLang] = useState<'curl' | 'python' | 'javascript' | 'go' | 'powershell'>('curl');
   const [copied, setCopied] = useState(false);
   const [isSending, setIsSending] = useState(false);
-  const [activePreset, setActivePreset] = useState<string>('auth_login');
+  const [activePreset, setActivePreset] = useState<string>('');
   const [mutateApproved, setMutateApproved] = useState<boolean>(false);
   const [policyStatus, setPolicyStatus] = useState<{
     allowed: boolean;
@@ -150,15 +177,17 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
   } | null>(null);
   const [baselineResponse, setBaselineResponse] = useState<HttpResponseState | null>(null);
 
+  const hasRequest = rawText.trim().length > 0;
   // Parse Raw HTTP Request
   const parsed = useMemo(() => parseRawHttpRequest(rawText), [rawText]);
   const targetHost = useMemo(() => {
+    if (!hasRequest) return '';
     try {
       return new URL(parsed.fullUrl).hostname;
     } catch {
       return parsed.host.split(':')[0] || '';
     }
-  }, [parsed.fullUrl, parsed.host]);
+  }, [hasRequest, parsed.fullUrl, parsed.host]);
 
   // Real HTTP Response captured from ReplayService (null until an authorized request is executed)
   const [response, setResponse] = useState<HttpResponseState | null>(null);
@@ -167,18 +196,28 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
   const handleSendRequest = async () => {
     setIsSending(true);
     try {
-      const headersObj: Record<string, string> = {};
+      const rawHeadersObj: Record<string, string> = {};
       parsed.headers.forEach((h) => {
-        if (h.key.toLowerCase() !== 'host') headersObj[h.key] = h.value;
+        if (h.key.toLowerCase() !== 'host') rawHeadersObj[h.key] = h.value;
       });
+      const { headers: headersObj } = applyMandatoryHeaders(rawHeadersObj, huntingProfile);
 
       const method = parsed.method as HttpMethod;
+      const rewrittenReq = applyRequestRewriteRules(
+        {
+          url: parsed.fullUrl,
+          method,
+          headers: headersObj,
+          body: ['GET', 'HEAD'].includes(method) ? undefined : parsed.body || undefined,
+        },
+        rewriteRules
+      );
       const executionReq: ExecutionRequest = {
         id: `http-req-${Date.now()}`,
-        url: parsed.fullUrl,
+        url: rewrittenReq.url,
         method,
-        headers: headersObj,
-        body: ['GET', 'HEAD'].includes(method) ? undefined : parsed.body || undefined,
+        headers: rewrittenReq.headers,
+        body: rewrittenReq.body,
         isMutatingApproved: mutateApproved,
         initiator: 'HttpStudio',
       };
@@ -245,13 +284,27 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
         });
 
         if (dispatchRes.success) {
+          const rewrittenResp = applyResponseRewriteRules(
+            {
+              status: dispatchRes.status || 200,
+              headers: dispatchRes.headers || {},
+              body: dispatchRes.body || '',
+            },
+            rewrittenReq,
+            rewriteRules
+          );
+          const allApplied = [...rewrittenReq.appliedRules, ...rewrittenResp.appliedRules];
+          const finalHeaders: Record<string, string> = { ...rewrittenResp.headers };
+          if (allApplied.length > 0) {
+            finalHeaders['x-nexus-rewritten-by'] = allApplied.join(', ');
+          }
           setResponse({
-            status: dispatchRes.status || 200,
+            status: rewrittenResp.status,
             statusText: dispatchRes.statusText || 'OK',
             timeMs: dispatchRes.timingMs || 0,
-            sizeBytes: (dispatchRes.body || '').length,
-            headers: dispatchRes.headers || {},
-            body: dispatchRes.body || '',
+            sizeBytes: rewrittenResp.body.length,
+            headers: finalHeaders,
+            body: rewrittenResp.body,
           });
 
           const pid = getActiveProjectId();
@@ -369,11 +422,22 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
     await handleSendRequest();
   };
 
-  // Code Exporters
-  const codeSnippets = useMemo(() => generateHttpCodeSnippets(parsed), [parsed]);
+  const deferredParsed = useDeferredValue(parsed);
 
-  // Security Analysis Checks
-  const securityAnalysis = useMemo(() => analyzeHttpSecurity(parsed), [parsed]);
+  // Code Exporters — only generate all 5 language snippets when Code tab is active
+  const codeSnippets = useMemo(
+    () =>
+      rightTab === 'code'
+        ? generateHttpCodeSnippets(deferredParsed)
+        : { curl: '', python: '', javascript: '', go: '', powershell: '' },
+    [rightTab, deferredParsed]
+  );
+
+  // Security Analysis Checks (deferred so large request edits stay responsive)
+  const securityAnalysis = useMemo(
+    () => (hasRequest ? analyzeHttpSecurity(deferredParsed) : []),
+    [hasRequest, deferredParsed]
+  );
 
   const handleFileFinding = () => {
     const warnings = securityAnalysis.filter((a) => a.type !== 'pass');
@@ -414,6 +478,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
   };
 
   useEffect(() => {
+    if (!hasRequest) return;
     const redactedReq = redactSensitiveContextText(rawText).slice(0, 650);
     const respLine = response
       ? `\nLatest Response: HTTP ${response.status} ${response.statusText} (${response.sizeBytes} B, ${response.timeMs} ms)${
@@ -431,7 +496,7 @@ export default function HttpStudio({ onSendToAI }: HttpStudioProps) {
       itemLabel: `${parsed.method} ${parsed.path.split('?')[0] || '/'}`,
       summary: `Request:\n${redactedReq}${respLine}${warnLine ? `\nHeuristic Checks: ${warnLine}` : ''}`,
     });
-  }, [rawText, parsed, response, policyStatus, securityAnalysis]);
+  }, [hasRequest, rawText, parsed, response, policyStatus, securityAnalysis]);
 
   const diffLines = useMemo(
     () => computeResponseDiff(baselineResponse?.body, response?.body ?? ''),
@@ -496,7 +561,8 @@ Please assess:
 
         <input
           className={styles.urlInput}
-          value={parsed.fullUrl}
+          value={hasRequest ? parsed.fullUrl : ''}
+          placeholder="No target URL loaded"
           readOnly
           title="Target Endpoint URL"
         />
@@ -510,10 +576,23 @@ Please assess:
             }
           }}
           options={HTTP_PRESET_OPTIONS}
-          style={{ minWidth: '220px' }}
+          placeholder="Load preset request..."
+          style={{ minWidth: '210px' }}
         />
 
-        {['POST', 'PUT', 'DELETE', 'PATCH'].includes(parsed.method) && (
+        <button
+          type="button"
+          className={styles.btn}
+          onClick={() => {
+            setActivePreset('auth_login');
+            setRawText(PRESET_REQUESTS.auth_login);
+          }}
+          title="Load sample HTTP request"
+        >
+          <RefreshCw size={12} /> Sample Data
+        </button>
+
+        {hasRequest && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(parsed.method) && (
           <label className={styles.mutateCheckbox} title="Explicit Authorization Checkpoint for state-modifying HTTP methods">
             <input
               type="checkbox"
@@ -527,19 +606,20 @@ Please assess:
         <button
           className={`${styles.btn} ${styles.btnSend}`}
           onClick={handleSendRequest}
-          disabled={isSending}
+          disabled={isSending || !hasRequest}
           title="Dispatch request through strict defensive scope, budget, rate-limiting, and redirect guard"
         >
           <Play size={13} fill="currentColor" /> {isSending ? 'Replaying...' : 'Safe Policy Replay'}
         </button>
 
-        <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAuditRequest}>
+        <button className={`${styles.btn} ${styles.btnPrimary}`} onClick={handleAuditRequest} disabled={!hasRequest}>
           <Sparkles size={13} /> AI Security Audit
         </button>
 
         <button
           className={styles.btn}
           onClick={handleFileFinding}
+          disabled={!hasRequest}
           title="File this request/response as a tracked finding in Report Studio & Dashboard"
         >
           {findingFiled ? <Check size={13} color="#10b981" /> : <Bug size={13} />}
@@ -593,10 +673,15 @@ Please assess:
               )}
               <button
                 className={styles.btn}
-                onClick={() => setRawText(PRESET_REQUESTS.auth_login)}
-                title="Reset Request"
+                onClick={() => {
+                  setRawText('');
+                  setActivePreset('');
+                  setResponse(null);
+                  setPolicyStatus(null);
+                }}
+                title="Clear Request"
               >
-                <RefreshCw size={12} />
+                <RefreshCw size={12} /> Clear
               </button>
             </div>
           </div>
@@ -786,6 +871,32 @@ Please assess:
         <HttpRightPane
           rightTab={rightTab}
           setRightTab={setRightTab}
+          parsed={parsed}
+          huntingProfile={huntingProfile}
+          rewriteRules={rewriteRules}
+          onChangeRewriteRules={(next) => {
+            setRewriteRules(next);
+            saveRewriteRules(next);
+          }}
+          mutateApproved={mutateApproved}
+          onSetRawText={setRawText}
+          onInspectFuzzResult={(row) => {
+            setRawText(row.requestRaw);
+            setBaselineResponse(response);
+            setResponse({
+              status: row.status,
+              statusText: row.statusText,
+              timeMs: row.timeMs,
+              sizeBytes: row.sizeBytes,
+              headers: row.headers,
+              body: row.body || row.error || '',
+            });
+            setPolicyStatus({
+              allowed: row.allowed,
+              responseHash: row.responseHash,
+            });
+            setRightTab('response');
+          }}
           historyEntries={historyEntries}
           onImportHarText={async (content) => {
             try {

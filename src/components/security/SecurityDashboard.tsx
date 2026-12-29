@@ -16,6 +16,7 @@ import type { StorageAsset, StorageFinding } from '../../core/storage/schema';
 import { evidenceVault } from '../../domain/evidence/EvidenceVault';
 import { eventBus } from '../../core/bus/EventBus';
 import { useToast } from '../../lib/toast';
+import CoverageLedgerPanel from './CoverageLedgerPanel';
 import type { SecurityTab, VulnerabilityFinding, ScopeItem, ReconAsset } from '../../types';
 import styles from './SecurityDashboard.module.css';
 
@@ -509,6 +510,13 @@ Please draft:
           </div>
         </div>
       </div>
+
+      <CoverageLedgerPanel
+        projectId={projectId}
+        scope={scope}
+        assets={assets}
+        findings={findings}
+      />
     </div>
   );
 }

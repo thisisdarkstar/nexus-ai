@@ -2,6 +2,8 @@ import { eventBus } from '../../core/bus/EventBus';
 import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
 import { storageManager } from '../../core/storage/StorageManager';
 import type { StorageFinding } from '../../core/storage/schema';
+import type { ParsedArtifactResult } from './artifactParsers';
+import type { BountyWorkspaceVariables } from '../../services/bounty/BountyDataService';
 import { resolveVerificationStatus } from './verificationStatus';
 import {
   appendNodeToWorkspace,
@@ -46,6 +48,7 @@ function toStorageFinding(finding: VulnerabilityFinding, projectId: string): Sto
 
 class WorkbenchBridge {
   private static instance: WorkbenchBridge;
+  private pendingPayloadCategory: string | null = null;
 
   private constructor() {}
 
@@ -238,6 +241,7 @@ class WorkbenchBridge {
 
       eventBus.publish('workbench:add-scope', normalizedNew);
       eventBus.publish('scope:added', { items: normalizedNew, projectId });
+      eventBus.publish('scope:changed', { items: updated, projectId });
       return idbPromise;
     } catch (e) {
       console.error('Failed to save scope items via workbenchBridge:', e);
@@ -251,6 +255,7 @@ class WorkbenchBridge {
       .replaceScope(items, projectId)
       .then(() => {
         eventBus.publish('scope:added', { items, projectId });
+        eventBus.publish('scope:changed', { items, projectId });
       })
       .catch((err) => console.error('Failed to sync scope items to IndexedDB:', err));
   }
@@ -374,6 +379,145 @@ class WorkbenchBridge {
   }
 
   /**
+   * Merge or replace checklist items across both localStorage ('nexus_security_checklists')
+   * and IndexedDB, notifying ChecklistTracker even when mounted later.
+   */
+  public addChecklists(
+    items: SecurityChecklistItem[],
+    explicitProjectId?: string,
+    replace: boolean = false
+  ): SecurityChecklistItem[] {
+    if (!items || items.length === 0) return [];
+    const projectId = explicitProjectId || getActiveProjectId();
+    try {
+      const KEY = 'nexus_security_checklists';
+      let merged: SecurityChecklistItem[] = items;
+      if (!replace && projectId === getActiveProjectId()) {
+        const raw = projectLocalStorage.getItem(KEY);
+        const existing: SecurityChecklistItem[] = raw ? JSON.parse(raw) : [];
+        const map = new Map<string, SecurityChecklistItem>();
+        existing.forEach((it) => map.set(it.code.toLowerCase(), it));
+        items.forEach((it) => {
+          const key = it.code.toLowerCase();
+          const prev = map.get(key);
+          map.set(key, prev ? { ...prev, ...it, id: prev.id } : it);
+        });
+        merged = Array.from(map.values());
+      }
+
+      if (projectId === getActiveProjectId()) {
+        projectLocalStorage.setItem(KEY, JSON.stringify(merged));
+      }
+
+      void storageManager.replaceChecklists(merged, projectId).catch((err) => {
+        console.error('Failed to save checklists to IndexedDB:', err);
+      });
+
+      eventBus.publish('checklist:imported', { items: merged, projectId });
+      return merged;
+    } catch (e) {
+      console.error('Failed to add checklists via workbenchBridge:', e);
+      return [];
+    }
+  }
+
+  /**
+   * Persist & broadcast BountyChecklist workspace placeholders ({{TARGET}}, {{HOST}}, {{TOKEN}}, {{COOKIE}}, {{COLLAB}}).
+   */
+  public setBountyWorkspaceVars(
+    vars: BountyWorkspaceVariables,
+    explicitProjectId?: string
+  ): void {
+    const projectId = explicitProjectId || getActiveProjectId();
+    try {
+      const KEY = 'nexus_bounty_workspace_vars';
+      const cleaned: BountyWorkspaceVariables = {
+        target: vars.target?.trim() || '',
+        host: vars.host?.trim() || '',
+        token: vars.token?.trim() || '',
+        cookie: vars.cookie?.trim() || '',
+        collab: vars.collab?.trim() || '',
+        user: vars.user?.trim() || '',
+      };
+      if (projectId === getActiveProjectId()) {
+        projectLocalStorage.setItem(KEY, JSON.stringify(cleaned));
+      }
+      eventBus.publish('bounty:workspace-vars', { vars: cleaned, projectId });
+    } catch (e) {
+      console.error('Failed to store workspace vars via workbenchBridge:', e);
+    }
+  }
+
+  public getBountyWorkspaceVars(): BountyWorkspaceVariables {
+    try {
+      const raw = projectLocalStorage.getItem('nexus_bounty_workspace_vars');
+      if (!raw) return {};
+      return JSON.parse(raw) as BountyWorkspaceVariables;
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Shared ingestion helper used by both ArtifactIngestModal and the live Extension Bridge.
+   */
+  public ingestParsedArtifact(
+    result: ParsedArtifactResult,
+    options?: { projectId?: string; switchToHttpTab?: boolean }
+  ): {
+    scopeCount: number;
+    findingsCount: number;
+    assetCount: number;
+    checklistCount: number;
+    httpCount: number;
+  } {
+    const projectId = options?.projectId || getActiveProjectId();
+
+    if (result.scopeItems.length > 0) {
+      void this.addScopeItems(result.scopeItems, projectId);
+    }
+    if (result.findings.length > 0) {
+      result.findings.forEach((f) =>
+        this.addFinding(
+          {
+            ...f,
+            verificationStatus: f.verificationStatus || 'candidate',
+            sourceTool: f.sourceTool || result.sourceType,
+          },
+          projectId
+        )
+      );
+    }
+    if (result.reconAssets && result.reconAssets.length > 0) {
+      this.addReconAssets(result.reconAssets, projectId);
+    }
+    if (result.checklists && result.checklists.length > 0) {
+      this.addChecklists(result.checklists, projectId, false);
+    }
+    if (result.workspaceVars) {
+      this.setBountyWorkspaceVars(result.workspaceVars, projectId);
+    }
+    if (result.httpExchanges && result.httpExchanges.length > 0) {
+      void storageManager
+        .saveHttpExchanges(result.httpExchanges.map((ex) => ({ ...ex, projectId })))
+        .catch((err) => console.error('Failed to mirror HAR exchanges:', err));
+    }
+    if (result.rawRequests.length > 0) {
+      this.loadHttp(result.rawRequests[0], options?.switchToHttpTab !== false);
+    }
+
+    eventBus.publish('engagement:imported', { projectId });
+
+    return {
+      scopeCount: result.scopeItems.length,
+      findingsCount: result.findings.length,
+      assetCount: result.reconAssets?.length || 0,
+      checklistCount: result.checklists?.length || 0,
+      httpCount: result.httpExchanges?.length || result.rawRequests.length,
+    };
+  }
+
+  /**
    * Load raw HTTP request into HTTP Studio (optionally switching tab).
    */
   public loadHttp(rawHttp: string, switchToTab: boolean = true): void {
@@ -411,6 +555,27 @@ class WorkbenchBridge {
   }
 
   /**
+   * Switch to Payload Crafter → Bounty Library and focus a specific payload category.
+   */
+  public openPayloadCategory(category: string): void {
+    const clean = category.trim();
+    if (!clean) return;
+    this.pendingPayloadCategory = clean;
+    eventBus.publish('bounty:open-payload-category', { category: clean });
+    this.switchTab('payloads');
+  }
+
+  public peekPendingPayloadCategory(): string | null {
+    return this.pendingPayloadCategory;
+  }
+
+  public consumePendingPayloadCategory(): string | null {
+    const next = this.pendingPayloadCategory;
+    this.pendingPayloadCategory = null;
+    return next;
+  }
+
+  /**
    * Switch the active security workbench tab
    */
   public switchTab(tab: SecurityTab, extra?: { code?: string; input?: string }): void {
@@ -425,6 +590,13 @@ class WorkbenchBridge {
     createMode?: 'mindmap' | 'note';
   }): void {
     eventBus.publish('notemap:open', options);
+  }
+
+  /**
+   * Open the persistent floating sandbox terminal window
+   */
+  public openTerminal(): void {
+    eventBus.publish('terminal:open', undefined);
   }
 
   /**

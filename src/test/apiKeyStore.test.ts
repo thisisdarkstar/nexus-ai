@@ -55,4 +55,29 @@ describe('API key storage', () => {
     clearApiKeys();
     expect(hydrateApiKeys(baseSettings).openaiApiKey).toBe('');
   });
+
+  it('mirrors keys to localStorage so they survive a browser restart', () => {
+    saveApiKeys({
+      openaiApiKey: 'sk-device',
+      endpoints: [{ id: 'ep-1', name: 'Local', baseUrl: 'x', apiKey: 'sk-endpoint' }],
+    });
+
+    const mirror = localStorage.getItem('nexus_api_keys');
+    expect(mirror).toContain('sk-device');
+    expect(mirror).toContain('sk-endpoint');
+
+    // Simulate a restart: the tab's sessionStorage is wiped, localStorage survives.
+    sessionStorage.clear();
+    const hydrated = hydrateApiKeys(baseSettings);
+    expect(hydrated.openaiApiKey).toBe('sk-device');
+    expect(hydrated.endpoints?.[0].apiKey).toBe('sk-endpoint');
+  });
+
+  it('clears the device-level mirror when keys are cleared', () => {
+    saveApiKeys({ openaiApiKey: 'sk-device', endpoints: [] });
+    expect(localStorage.getItem('nexus_api_keys')).not.toBeNull();
+    clearApiKeys();
+    expect(localStorage.getItem('nexus_api_keys')).toBeNull();
+    expect(sessionStorage.getItem('nexus_api_keys')).toBeNull();
+  });
 });

@@ -23,10 +23,42 @@ export function getActiveProjectId(): string {
   return activeProjectId;
 }
 
+function scopedKeyFor(projectId: string, key: string): string {
+  return projectId === DEFAULT_PROJECT_ID ? key : `nexus:${projectId}:${key}`;
+}
+
 function scopedKey(key: string): string {
-  return activeProjectId === DEFAULT_PROJECT_ID
-    ? key
-    : `nexus:${activeProjectId}:${key}`;
+  return scopedKeyFor(activeProjectId, key);
+}
+
+/**
+ * Writes a project-scoped localStorage entry using an explicit projectId so
+ * debounced trailing flushes never leak into a newly selected engagement.
+ */
+export function setItemForProject(projectId: string, key: string, value: string): void {
+  try {
+    const targetKey = scopedKeyFor(projectId, key);
+    if (window.localStorage.getItem(targetKey) === value) return;
+    window.localStorage.setItem(targetKey, value);
+    notifyProjectWrite(projectId, key);
+  } catch {
+    // Storage can be unavailable (private mode / quota). The app remains usable in-memory.
+  }
+}
+
+const writeListeners = new Set<(projectId: string, key: string) => void>();
+
+export function subscribeProjectWrites(
+  listener: (projectId: string, key: string) => void
+): () => void {
+  writeListeners.add(listener);
+  return () => {
+    writeListeners.delete(listener);
+  };
+}
+
+function notifyProjectWrite(projectId: string, key: string): void {
+  writeListeners.forEach((cb) => cb(projectId, key));
 }
 
 export const projectLocalStorage = {
@@ -40,7 +72,10 @@ export const projectLocalStorage = {
 
   setItem(key: string, value: string): void {
     try {
-      window.localStorage.setItem(scopedKey(key), value);
+      const targetKey = scopedKey(key);
+      if (window.localStorage.getItem(targetKey) === value) return;
+      window.localStorage.setItem(targetKey, value);
+      notifyProjectWrite(activeProjectId, key);
     } catch {
       // Storage can be unavailable (private mode / quota). The app remains usable in-memory.
     }
@@ -48,7 +83,10 @@ export const projectLocalStorage = {
 
   removeItem(key: string): void {
     try {
-      window.localStorage.removeItem(scopedKey(key));
+      const targetKey = scopedKey(key);
+      if (window.localStorage.getItem(targetKey) === null) return;
+      window.localStorage.removeItem(targetKey);
+      notifyProjectWrite(activeProjectId, key);
     } catch {
       // ignore
     }

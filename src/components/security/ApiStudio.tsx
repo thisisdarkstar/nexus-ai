@@ -8,9 +8,11 @@ import {
   Upload,
   Sparkles,
   PlusCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { OpenApiParser, type ApiAuditResult, type ApiEndpoint } from '../../domain/api/OpenApiParser';
 import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { securityFocusStore } from '../../lib/security/securityFocusStore';
 import { useToast } from '../../lib/toast';
@@ -215,21 +217,24 @@ function loadSavedApiStudioState(): SavedApiStudioState {
   return {};
 }
 
+const EMPTY_API_SPEC = '{"openapi":"3.0.0","info":{"title":"No Specification Loaded","version":"—"},"paths":{}}';
+
 export default function ApiStudio({ onSendToAI }: ApiStudioProps) {
   const { toast } = useToast();
   const [savedState] = useState<SavedApiStudioState>(() => loadSavedApiStudioState());
-  const [specInput, setSpecInput] = useState<string>(
-    savedState.specInput || SAMPLE_VULNERABLE_BANK_SPEC
-  );
+  const [specInput, setSpecInput] = useState<string>(savedState.specInput ?? '');
   const [showSpecEditor, setShowSpecEditor] = useState<boolean>(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [auditResult, setAuditResult] = useState<ApiAuditResult>(() => {
-    try {
-      return OpenApiParser.parse(savedState.specInput || SAMPLE_VULNERABLE_BANK_SPEC);
-    } catch {
-      return OpenApiParser.parse('{"openapi":"3.0.0","info":{"title":"Fallback","version":"1.0"},"paths":{}}');
+    if (savedState.specInput && savedState.specInput.trim()) {
+      try {
+        return OpenApiParser.parse(savedState.specInput);
+      } catch {
+        return OpenApiParser.parse(EMPTY_API_SPEC);
+      }
     }
+    return OpenApiParser.parse(EMPTY_API_SPEC);
   });
 
   const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(
@@ -241,23 +246,18 @@ export default function ApiStudio({ onSendToAI }: ApiStudioProps) {
   const [filterAuth, setFilterAuth] = useState<string>(savedState.filterAuth || 'ALL');
   const [searchQuery, setSearchQuery] = useState<string>(savedState.searchQuery || '');
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(
-        API_STUDIO_STORAGE_KEY,
-        JSON.stringify({
-          specInput,
-          filterMethod,
-          filterRisk,
-          filterAuth,
-          searchQuery,
-          selectedEndpointId,
-        })
-      );
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [specInput, filterMethod, filterRisk, filterAuth, searchQuery, selectedEndpointId]);
+  const persistedState = useMemo(
+    () => ({
+      specInput,
+      filterMethod,
+      filterRisk,
+      filterAuth,
+      searchQuery,
+      selectedEndpointId,
+    }),
+    [specInput, filterMethod, filterRisk, filterAuth, searchQuery, selectedEndpointId]
+  );
+  useDebouncedProjectStorage(API_STUDIO_STORAGE_KEY, persistedState, 250);
 
   const handleParseSpec = (content: string) => {
     try {
@@ -359,6 +359,17 @@ Please provide:
         <div className={styles.actions}>
           <button
             type="button"
+            className={styles.btn}
+            onClick={() => {
+              setSpecInput(SAMPLE_VULNERABLE_BANK_SPEC);
+              handleParseSpec(SAMPLE_VULNERABLE_BANK_SPEC);
+            }}
+            title="Load sample vulnerable banking OpenAPI spec"
+          >
+            <RefreshCw size={13} /> Sample Data
+          </button>
+          <button
+            type="button"
             className={`${styles.btn} ${styles.btnPrimary}`}
             onClick={() => setShowSpecEditor(!showSpecEditor)}
           >
@@ -368,6 +379,7 @@ Please provide:
             <button
               type="button"
               className={styles.btn}
+              disabled={auditResult.endpoints.length === 0}
               onClick={() => {
                 onSendToAI(
                   `Perform a comprehensive API Security Architecture Review for '${auditResult.title}' v${auditResult.version}.\n\nAudit Findings:\n- Total Routes: ${auditResult.gapMatrix.totalEndpoints}\n- Unauthenticated Routes: ${auditResult.gapMatrix.unauthenticatedCount}\n- Critical Security Gaps: ${auditResult.gapMatrix.criticalGapsCount}\n- Mutating Unprotected: ${auditResult.gapMatrix.mutatingUnprotectedCount}\n- BOLA / IDOR Candidates: ${auditResult.gapMatrix.bolaRiskCount}\n\nPlease generate an executive summary and defensive remediation roadmap.`
@@ -392,11 +404,23 @@ Please provide:
                 type="button"
                 className={styles.btn}
                 onClick={() => {
+                  setSpecInput('');
+                  setAuditResult(OpenApiParser.parse(EMPTY_API_SPEC));
+                  setSelectedEndpointId(null);
+                  setParseError(null);
+                }}
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => {
                   setSpecInput(SAMPLE_VULNERABLE_BANK_SPEC);
                   handleParseSpec(SAMPLE_VULNERABLE_BANK_SPEC);
                 }}
               >
-                Reset to Sample Bank API
+                Load Sample Bank API
               </button>
               <button
                 type="button"
@@ -522,8 +546,24 @@ Please provide:
 
           <div className={styles.endpointList}>
             {filteredEndpoints.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8', fontSize: '0.8rem' }}>
-                No endpoints match active filters.
+              <div style={{ textAlign: 'center', padding: '2rem 1rem', color: '#94a3b8', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center' }}>
+                {auditResult.endpoints.length === 0 ? (
+                  <>
+                    <span>No OpenAPI / Swagger specification loaded yet. Paste a custom spec or load sample data.</span>
+                    <button
+                      type="button"
+                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      onClick={() => {
+                        setSpecInput(SAMPLE_VULNERABLE_BANK_SPEC);
+                        handleParseSpec(SAMPLE_VULNERABLE_BANK_SPEC);
+                      }}
+                    >
+                      Load Sample Bank API
+                    </button>
+                  </>
+                ) : (
+                  <span>No endpoints match active filters.</span>
+                )}
               </div>
             ) : (
               filteredEndpoints.map((ep) => {

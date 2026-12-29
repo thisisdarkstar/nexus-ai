@@ -1,7 +1,7 @@
 import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
 import { storageManager } from '../../core/storage/StorageManager';
 import { eventBus } from '../../core/bus/EventBus';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Plus,
   Download,
@@ -11,20 +11,33 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
+import { useDebouncedProjectStorage, useDebouncedSync } from '../../hooks/useDebouncedSync';
 import { calculateCVSS, DEFAULT_CVSS } from '../../lib/security/cvss';
 import { securityFocusStore } from '../../lib/security/securityFocusStore';
 import { getVerificationMeta, resolveVerificationStatus } from '../../lib/security/verificationStatus';
 import {
   generateMarkdownReport,
-  generateBugBountyMarkdown,
   generateHTMLReport,
+  createEmptyVaptReport,
   SAMPLE_VAPT_REPORT,
 } from '../../lib/security/reportGenerator';
+import {
+  generateChainedReportMarkdown,
+  generatePlatformReportMarkdown,
+  type BountyPlatformTemplate,
+} from '../../lib/security/reportTemplates';
+import { lintFindingForSubmission, scrubReportSecrets } from '../../lib/security/reportLinter';
+import {
+  loadHuntingProfile,
+  type HuntingProfile,
+} from '../../services/bounty/huntingProfileStore';
 import ConfirmModal from '../ConfirmModal';
 import CustomSelect from '../common/CustomSelect';
+import BountySubmissionPanel from './BountySubmissionPanel';
 import FindingDetailEditor from './FindingDetailEditor';
 import HtmlReportPreview from './HtmlReportPreview';
 import type {
+  ScopeItem,
   VAPTReport,
   VulnerabilityFinding,
   CVSSMetrics,
@@ -64,7 +77,7 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<VAPTReport>;
         return {
-          ...SAMPLE_VAPT_REPORT,
+          ...createEmptyVaptReport(),
           ...parsed,
           assessmentType: parsed.assessmentType || 'web',
           findings: Array.isArray(parsed.findings) ? parsed.findings : [],
@@ -73,7 +86,7 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
     } catch (e) {
       console.error('Failed to load report from localStorage:', e);
     }
-    return SAMPLE_VAPT_REPORT;
+    return createEmptyVaptReport();
   });
 
   const [subTab, setSubTab] = useState<'editor' | 'markdown' | 'bug_bounty' | 'html'>('editor');
@@ -83,6 +96,19 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
   const [previewMode, setPreviewMode] = useState<'rendered' | 'raw'>('rendered');
   const [htmlTheme, setHtmlTheme] = useState<'dark' | 'light'>('dark');
   const [copied, setCopied] = useState(false);
+  const [platformTemplate, setPlatformTemplate] = useState<BountyPlatformTemplate>('hackerone');
+  const [chainMode, setChainMode] = useState(false);
+  const [chainedIds, setChainedIds] = useState<string[]>([]);
+  const [scrubEnabled, setScrubEnabled] = useState(false);
+  const [huntingProfile, setHuntingProfile] = useState<HuntingProfile>(() => loadHuntingProfile());
+  const [scopeItems, setScopeItems] = useState<ScopeItem[]>(() => {
+    try {
+      const raw = projectLocalStorage.getItem('nexus_security_scope');
+      return raw ? (JSON.parse(raw) as ScopeItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const isHydratedRef = useRef(false);
 
@@ -136,19 +162,14 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
     };
   }, []);
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
-    } catch (e) {
-      console.error('Failed to save report to localStorage:', e);
-    }
-    if (isHydratedRef.current) {
-      workbenchBridge.syncReportToIndexedDB(report);
-    }
-  }, [report]);
+  useDebouncedProjectStorage(REPORT_STORAGE_KEY, report, 250);
+
+  useDebouncedSync(report, isHydratedRef, (latest) => {
+    workbenchBridge.syncReportToIndexedDB(latest);
+  }, 300);
 
   useEffect(() => {
-    return eventBus.subscribe('workbench:add-finding', (finding) => {
+    const u1 = eventBus.subscribe('workbench:add-finding', (finding) => {
       setReport((prev) => {
         const exists = prev.findings.some(
           (f) => f.id === finding.id || f.title.toLowerCase() === finding.title.toLowerCase()
@@ -167,6 +188,27 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
       });
       setSelectedFindingId(finding.id);
     });
+    const u2 = eventBus.subscribe('bounty:hunting-profile', ({ profile, projectId }) => {
+      if (!projectId || projectId === getActiveProjectId()) setHuntingProfile(profile);
+    });
+    const u3 = eventBus.subscribe('scope:changed', ({ items, projectId }) => {
+      if (!projectId || projectId === getActiveProjectId()) setScopeItems(items);
+    });
+    const u4 = eventBus.subscribe('project:switched', () => {
+      setHuntingProfile(loadHuntingProfile());
+      try {
+        const raw = projectLocalStorage.getItem('nexus_security_scope');
+        setScopeItems(raw ? (JSON.parse(raw) as ScopeItem[]) : []);
+      } catch {
+        setScopeItems([]);
+      }
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+    };
   }, []);
 
   const [modalConfig, setModalConfig] = useState<{
@@ -183,16 +225,36 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
     onConfirm: () => {},
   });
 
-  const handleResetReport = () => {
+  const handleLoadSampleReport = () => {
+    if (report.findings.length === 0) {
+      setReport(SAMPLE_VAPT_REPORT);
+      setSelectedFindingId(SAMPLE_VAPT_REPORT.findings[0]?.id || null);
+      return;
+    }
     setModalConfig({
       isOpen: true,
-      title: 'Reset Report Findings',
-      message: 'Are you sure you want to reset report findings back to the default vulnerability template?',
-      confirmLabel: 'Reset Report',
+      title: 'Load Sample Report',
+      message: 'Replace current report findings with the sample vulnerability report template?',
+      confirmLabel: 'Load Sample Data',
       variant: 'warning',
       onConfirm: () => {
         setReport(SAMPLE_VAPT_REPORT);
         setSelectedFindingId(SAMPLE_VAPT_REPORT.findings[0]?.id || null);
+        setModalConfig((prev) => ({ ...prev, isOpen: false }));
+      },
+    });
+  };
+
+  const handleClearReport = () => {
+    setModalConfig({
+      isOpen: true,
+      title: 'Clear Report',
+      message: 'Clear all report metadata and findings to start from a blank report?',
+      confirmLabel: 'Clear Report',
+      variant: 'danger',
+      onConfirm: () => {
+        setReport(createEmptyVaptReport());
+        setSelectedFindingId(null);
         setModalConfig((prev) => ({ ...prev, isOpen: false }));
       },
     });
@@ -323,11 +385,41 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
     URL.revokeObjectURL(url);
   };
 
-  const markdownContent = generateMarkdownReport(report);
-  const bugBountyContent = selectedFinding
-    ? generateBugBountyMarkdown(selectedFinding, report.targetScope)
-    : 'No finding selected';
-  const htmlContent = generateHTMLReport(report, htmlTheme);
+  const markdownContent = useMemo(
+    () => (subTab === 'markdown' ? generateMarkdownReport(report) : ''),
+    [subTab, report]
+  );
+  const bugBountyContent = useMemo(() => {
+    if (subTab !== 'bug_bounty') return '';
+    const chainedFindings = report.findings.filter((f) => chainedIds.includes(f.id));
+    const raw = chainMode
+      ? generateChainedReportMarkdown(chainedFindings, report.targetScope)
+      : selectedFinding
+        ? generatePlatformReportMarkdown(selectedFinding, report.targetScope, platformTemplate)
+        : 'No finding selected';
+    return scrubEnabled ? scrubReportSecrets(raw) : raw;
+  }, [subTab, report.findings, report.targetScope, chainedIds, chainMode, selectedFinding, platformTemplate, scrubEnabled]);
+  const lintIssues = useMemo(
+    () =>
+      subTab === 'bug_bounty' && selectedFinding
+        ? lintFindingForSubmission({
+            finding: selectedFinding,
+            renderedContent: bugBountyContent,
+            scopeItems,
+            huntingProfile,
+          })
+        : [],
+    [subTab, selectedFinding, bugBountyContent, scopeItems, huntingProfile]
+  );
+  const htmlContent = useMemo(
+    () => (subTab === 'html' ? generateHTMLReport(report, htmlTheme) : ''),
+    [subTab, report, htmlTheme]
+  );
+
+  const getCurrentMarkdown = () =>
+    subTab === 'markdown' ? markdownContent : generateMarkdownReport(report);
+  const getCurrentHtml = () =>
+    subTab === 'html' ? htmlContent : generateHTMLReport(report, htmlTheme);
 
   return (
     <div className={styles.reportContainer}>
@@ -363,17 +455,24 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
           <button
             className={styles.btn}
-            onClick={handleResetReport}
-            title="Reset to Sample Report"
+            onClick={handleLoadSampleReport}
+            title="Load sample VAPT report data"
           >
-            <RotateCcw size={12} /> Reset
+            <RotateCcw size={12} /> Sample Data
+          </button>
+          <button
+            className={styles.btn}
+            onClick={handleClearReport}
+            title="Clear report back to empty draft"
+          >
+            Clear
           </button>
           {onSendToAI && (
             <button
               className={styles.btn}
               onClick={() =>
                 onSendToAI(
-                  `Review and enhance this VAPT Report draft:\n\n${markdownContent.slice(0, 3000)}`
+                  `Review and enhance this VAPT Report draft:\n\n${getCurrentMarkdown().slice(0, 3000)}`
                 )
               }
               title="Send report to AI for executive review and polish"
@@ -389,7 +488,7 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
                   ? markdownContent
                   : subTab === 'bug_bounty'
                     ? bugBountyContent
-                    : htmlContent
+                    : getCurrentHtml()
               )
             }
           >
@@ -399,7 +498,7 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
             className={`${styles.btn} ${styles.btnPrimary}`}
             onClick={() =>
               handleDownload(
-                subTab === 'html' ? htmlContent : markdownContent,
+                subTab === 'html' ? getCurrentHtml() : getCurrentMarkdown(),
                 `${(report.title || 'security_report').toLowerCase().replace(/\s+/g, '_')}.${subTab === 'html' ? 'html' : 'md'}`,
                 subTab === 'html' ? 'text/html' : 'text/markdown'
               )
@@ -461,42 +560,55 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
           <div className={styles.findingsContainer}>
             {/* Finding Selector Sidebar */}
             <div className={styles.findingSidebar}>
-              {report.findings.map((f) => {
-                const epistemicMeta = getVerificationMeta(f);
-                return (
-                  <div
-                    key={f.id}
-                    onClick={() => {
-                      setSelectedFindingId(f.id);
-                      if (f.cvss) setActiveCvss(f.cvss);
-                    }}
-                    className={`${styles.findingItem} ${selectedFindingId === f.id ? styles.findingItemActive : ''} ${styles[f.severity] || ''}`}
+              {report.findings.length === 0 ? (
+                <div style={{ padding: '1.25rem 0.85rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '0.55rem', alignItems: 'center' }}>
+                  <span>No findings recorded yet. Add a finding or load sample data.</span>
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    onClick={handleLoadSampleReport}
                   >
-                    <div className={styles.findingTop}>
-                      <span className={`${styles.severityBadge} ${styles[f.severity]}`}>
-                        {f.severity}
+                    Load Sample Report
+                  </button>
+                </div>
+              ) : (
+                report.findings.map((f) => {
+                  const epistemicMeta = getVerificationMeta(f);
+                  return (
+                    <div
+                      key={f.id}
+                      onClick={() => {
+                        setSelectedFindingId(f.id);
+                        if (f.cvss) setActiveCvss(f.cvss);
+                      }}
+                      className={`${styles.findingItem} ${selectedFindingId === f.id ? styles.findingItemActive : ''} ${styles[f.severity] || ''}`}
+                    >
+                      <div className={styles.findingTop}>
+                        <span className={`${styles.severityBadge} ${styles[f.severity]}`}>
+                          {f.severity}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '0.62rem',
+                            fontWeight: 600,
+                            color: epistemicMeta.color,
+                            background: epistemicMeta.bg,
+                            border: `1px solid ${epistemicMeta.border}`,
+                            borderRadius: '4px',
+                            padding: '1px 5px',
+                          }}
+                        >
+                          {epistemicMeta.shortLabel}
+                        </span>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{f.id}</span>
+                      </div>
+                      <span className={styles.findingTitleText}>
+                        {f.title}
                       </span>
-                      <span
-                        style={{
-                          fontSize: '0.62rem',
-                          fontWeight: 600,
-                          color: epistemicMeta.color,
-                          background: epistemicMeta.bg,
-                          border: `1px solid ${epistemicMeta.border}`,
-                          borderRadius: '4px',
-                          padding: '1px 5px',
-                        }}
-                      >
-                        {epistemicMeta.shortLabel}
-                      </span>
-                      <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{f.id}</span>
                     </div>
-                    <span className={styles.findingTitleText}>
-                      {f.title}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
 
             {/* Selected Finding Detail Form */}
@@ -532,19 +644,38 @@ export default function ReportStudio({ initialCode, onSendToAI }: ReportStudioPr
       )}
 
       {subTab === 'bug_bounty' && (
-        <ReportPreviewPane
-          mode="bug_bounty"
-          previewMode={previewMode}
-          onPreviewModeChange={setPreviewMode}
-          content={bugBountyContent}
-          copied={copied}
-          onCopy={handleCopy}
-          onDownload={handleDownload}
-          downloadFilename={`${(selectedFinding?.title || 'bounty_report').toLowerCase().replace(/\s+/g, '_')}.md`}
-          findings={report.findings}
-          selectedFindingId={selectedFindingId}
-          onSelectFinding={setSelectedFindingId}
-        />
+        <>
+          <BountySubmissionPanel
+            template={platformTemplate}
+            onTemplateChange={setPlatformTemplate}
+            findings={report.findings}
+            selectedFinding={selectedFinding}
+            chainMode={chainMode}
+            onToggleChainMode={() => setChainMode((prev) => !prev)}
+            chainedIds={chainedIds}
+            onToggleChainedId={(id) =>
+              setChainedIds((prev) =>
+                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+              )
+            }
+            lintIssues={lintIssues}
+            scrubEnabled={scrubEnabled}
+            onToggleScrub={() => setScrubEnabled((prev) => !prev)}
+          />
+          <ReportPreviewPane
+            mode="bug_bounty"
+            previewMode={previewMode}
+            onPreviewModeChange={setPreviewMode}
+            content={bugBountyContent}
+            copied={copied}
+            onCopy={handleCopy}
+            onDownload={handleDownload}
+            downloadFilename={`${(chainMode ? 'chained_bounty_report' : selectedFinding?.title || 'bounty_report').toLowerCase().replace(/\s+/g, '_')}.md`}
+            findings={report.findings}
+            selectedFindingId={selectedFindingId}
+            onSelectFinding={setSelectedFindingId}
+          />
+        </>
       )}
 
       {subTab === 'html' && (

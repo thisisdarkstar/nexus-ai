@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -162,28 +163,23 @@ export default function CodeAuditor({
 }: CodeAuditorProps) {
   const [savedState] = useState<SavedCodeAuditorState>(() => loadSavedCodeAuditor());
   const [code, setCode] = useState(
-    initialCode || savedState.code || SAMPLE_VULNERABILITIES[0].code
+    initialCode || savedState.code || ''
   );
   const [language, setLanguage] = useState(savedState.language || 'python');
   const [selectedSample, setSelectedSample] = useState(
-    savedState.selectedSample || SAMPLE_VULNERABILITIES[0].id
+    savedState.selectedSample || ''
   );
   const [findings, setFindings] = useState<VulnerabilityFinding[]>(
-    Array.isArray(savedState.findings) ? savedState.findings : [SAMPLE_VULNERABILITIES[0].finding]
+    Array.isArray(savedState.findings) ? savedState.findings : []
   );
   const [copiedPatchId, setCopiedPatchId] = useState<string | null>(null);
   const [exportedFindingId, setExportedFindingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(
-        CODE_AUDITOR_STORAGE_KEY,
-        JSON.stringify({ code, language, selectedSample, findings })
-      );
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [code, language, selectedSample, findings]);
+  const persistedAuditor = useMemo(
+    () => ({ code, language, selectedSample, findings }),
+    [code, language, selectedSample, findings]
+  );
+  useDebouncedProjectStorage(CODE_AUDITOR_STORAGE_KEY, persistedAuditor, 250);
 
   const [prevInitialCode, setPrevInitialCode] = useState(initialCode);
   if (initialCode && initialCode !== prevInitialCode) {
@@ -258,6 +254,7 @@ export default function CodeAuditor({
             value={selectedSample}
             onChange={handleSelectSample}
             options={SAMPLE_VULNERABILITIES.map((s) => ({ value: s.id, label: s.name }))}
+            placeholder="Load sample vulnerability..."
             style={{ minWidth: '240px' }}
           />
           <CustomSelect
@@ -266,6 +263,14 @@ export default function CodeAuditor({
             options={LANGUAGE_OPTIONS}
             style={{ minWidth: '130px' }}
           />
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => handleSelectSample(SAMPLE_VULNERABILITIES[0].id)}
+            title="Load sample vulnerable snippet"
+          >
+            <RotateCcw size={12} /> Sample Data
+          </button>
         </div>
 
         <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -296,6 +301,7 @@ export default function CodeAuditor({
             style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
             onClick={() => {
               setCode('');
+              setSelectedSample('');
               setFindings([]);
             }}
           >
@@ -308,6 +314,10 @@ export default function CodeAuditor({
           onChange={(e) => {
             const newCode = e.target.value;
             setCode(newCode);
+            if (!newCode.trim()) {
+              setFindings([]);
+              return;
+            }
             const liveFindings = scanSourceCode(newCode, language);
             if (liveFindings.length > 0) {
               setFindings(liveFindings);
@@ -432,7 +442,20 @@ export default function CodeAuditor({
             }}
           >
             <ShieldCheck size={28} style={{ opacity: 0.5, marginBottom: '0.5rem' }} />
-            <div>No active vulnerabilities detected in code. Paste source above or click "Fast Scan".</div>
+            <div style={{ marginBottom: code.trim() ? 0 : '0.6rem' }}>
+              {code.trim()
+                ? 'No active vulnerabilities detected in code. Click "Fast Scan" or "Audit with AI".'
+                : 'No source code loaded yet. Paste code above or load sample data.'}
+            </div>
+            {!code.trim() && (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                onClick={() => handleSelectSample(SAMPLE_VULNERABILITIES[0].id)}
+              >
+                Load Sample Vulnerable Code
+              </button>
+            )}
           </div>
         )}
       </div>

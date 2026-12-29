@@ -6,7 +6,9 @@ import {
   Sparkles,
   PlusCircle,
   CheckCircle,
+  Globe,
 } from 'lucide-react';
+import ExternalSourcesPanel from './ExternalSourcesPanel';
 import {
   KNOWLEDGE_BASE_ENTRIES,
   type KnowledgeBaseEntry,
@@ -42,6 +44,7 @@ function loadSavedKb(): SavedKbState {
 
 export default function KnowledgeBase({ onSendToAI }: KnowledgeBaseProps) {
   const { toast } = useToast();
+  const [activeView, setActiveView] = useState<'encyclopedia' | 'external_sources'>('encyclopedia');
   const [savedKb] = useState<SavedKbState>(() => loadSavedKb());
   const [searchQuery, setSearchQuery] = useState<string>(savedKb.searchQuery || '');
   const [selectedCategory, setSelectedCategory] = useState<string>(savedKb.selectedCategory || 'ALL');
@@ -166,7 +169,31 @@ Please provide:
         </div>
 
         <div className={styles.actions}>
-          {onSendToAI && selectedEntry && (
+          <button
+            type="button"
+            className={styles.btn}
+            style={
+              activeView === 'encyclopedia'
+                ? { borderColor: 'rgba(56, 189, 248, 0.5)', color: '#38bdf8' }
+                : undefined
+            }
+            onClick={() => setActiveView('encyclopedia')}
+          >
+            <BookOpen size={14} /> CWE &amp; OWASP
+          </button>
+          <button
+            type="button"
+            className={styles.btn}
+            style={
+              activeView === 'external_sources'
+                ? { borderColor: 'rgba(16, 185, 129, 0.5)', color: '#34d399' }
+                : undefined
+            }
+            onClick={() => setActiveView('external_sources')}
+          >
+            <Globe size={14} /> External Payload Repos (23)
+          </button>
+          {onSendToAI && selectedEntry && activeView === 'encyclopedia' && (
             <button
               type="button"
               className={styles.btn}
@@ -178,8 +205,10 @@ Please provide:
         </div>
       </div>
 
-      {/* Split Explorer Layout */}
-      <div className={styles.explorerLayout}>
+      {activeView === 'external_sources' ? (
+        <ExternalSourcesPanel />
+      ) : (
+        <div className={styles.explorerLayout}>
         {/* Left: Filterable List Panel */}
         <div className={styles.listPanel}>
           <div className={styles.filterRow}>
@@ -384,6 +413,7 @@ Please provide:
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

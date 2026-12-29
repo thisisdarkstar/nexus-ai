@@ -1,17 +1,16 @@
 import { useState, useRef, useEffect, useMemo, lazy, Suspense } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Sparkles,
   X,
   Maximize2,
   Minimize2,
-  ChevronDown,
-  Check,
   UploadCloud,
-  Search,
-  ShieldAlert,
+  Download,
+  PanelLeftOpen,
+  PanelLeftClose,
 } from 'lucide-react';
 import ModuleErrorBoundary from '../common/ModuleErrorBoundary';
+import WorkbenchSidebar, { SIDEBAR_CATEGORIES } from './WorkbenchSidebar';
 
 const CodeAuditor = lazy(() => import('./CodeAuditor'));
 const SandboxTerminal = lazy(() => import('./SandboxTerminal'));
@@ -32,8 +31,9 @@ const SecurityDashboard = lazy(() => import('./SecurityDashboard'));
 const KnowledgeBase = lazy(() => import('./KnowledgeBase'));
 import type { SecurityTab } from '../../types';
 import { eventBus } from '../../core/bus/EventBus';
-import { SECURITY_TABS, type TabCategory } from '../../lib/security/tabRegistry';
+import { SECURITY_TABS } from '../../lib/security/tabRegistry';
 import { getAskAiContext } from '../../lib/security/aiContextRegistry';
+import { useExtensionBridgeSync } from '../../lib/security/useExtensionBridgeSync';
 import styles from './SecurityCanvas.module.css';
 
 interface SecurityCanvasProps {
@@ -45,12 +45,15 @@ interface SecurityCanvasProps {
   initialDecoderInput?: string;
 }
 
-const CATEGORIES: Array<{ id: Exclude<TabCategory, 'all'>; label: string }> = [
-  { id: 'assess', label: 'Assessment & Scope' },
-  { id: 'web', label: 'Web & Exploits' },
-  { id: 'recon', label: 'Recon & Automation' },
-  { id: 'defense', label: 'Code & Defense' },
-];
+const SIDEBAR_COLLAPSED_KEY = 'nexus_workbench_sidebar_collapsed_v1';
+
+function readInitialCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 export default function SecurityCanvas({
   activeTab,
@@ -62,12 +65,37 @@ export default function SecurityCanvas({
 }: SecurityCanvasProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const { syncing: syncingExtension, pullNow: pullExtensionInbox } = useExtensionBridgeSync(true);
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialCollapsed);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
 
   const toggleFullscreen = async () => {
     try {
@@ -82,11 +110,6 @@ export default function SecurityCanvas({
   };
 
   const [sandboxCode, setSandboxCode] = useState<string | undefined>(undefined);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [modalCategory, setModalCategory] = useState<TabCategory>('all');
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Lazy-mount each security module on first visit and keep it mounted so
   // background scans, drafts, Wasm runtime state, and scroll positions persist.
@@ -99,61 +122,15 @@ export default function SecurityCanvas({
   const ActiveIcon = activeTabInfo?.icon || SECURITY_TABS[0].icon;
 
   const activeCategoryLabel = useMemo(() => {
-    const cat = CATEGORIES.find((c) => c.id === activeTabInfo?.category);
-    return cat ? cat.label.split('&')[0].trim() : 'Tool';
+    const cat = SIDEBAR_CATEGORIES.find((c) => c.id === activeTabInfo?.category);
+    return cat ? cat.label : 'Workbench';
   }, [activeTabInfo]);
 
-  useEffect(() => {
-    if (!dropdownOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setDropdownOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [dropdownOpen]);
-
-  useEffect(() => {
-    if (dropdownOpen) {
-      const timer = setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
-      return () => clearTimeout(timer);
-    }
-  }, [dropdownOpen]);
-
-  const filteredTools = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
-    return SECURITY_TABS.filter((t) => {
-      const matchCat = modalCategory === 'all' || t.category === modalCategory;
-      if (!matchCat) return false;
-      if (!q) return true;
-      return (
-        t.name.toLowerCase().includes(q) ||
-        t.tooltip.toLowerCase().includes(q) ||
-        t.keywords.some((k) => k.toLowerCase().includes(q))
-      );
-    });
-  }, [modalCategory, searchQuery]);
-
-  const handleCategoryPillClick = (cat: TabCategory) => {
-    if (cat === 'all') {
-      setDropdownOpen(true);
-      setModalCategory('all');
-      return;
-    }
-    const toolsInCat = SECURITY_TABS.filter((t) => t.category === cat);
-    if (activeTabInfo?.category !== cat) {
-      // Switched to a new category -> activate first tool in category
-      if (toolsInCat[0]) onTabChange(toolsInCat[0].id);
+  const handleToggleSidebar = () => {
+    if (window.matchMedia?.('(max-width: 768px)').matches) {
+      setMobileNavOpen((prev) => !prev);
     } else {
-      // Already in this category -> cycle through tools in this category so it's NEVER stuck!
-      const currentIdx = toolsInCat.findIndex((t) => t.id === activeTab);
-      const nextIdx = (currentIdx + 1) % toolsInCat.length;
-      if (toolsInCat[nextIdx]) {
-        onTabChange(toolsInCat[nextIdx].id);
-      }
+      toggleSidebarCollapsed();
     }
   };
 
@@ -225,317 +202,159 @@ export default function SecurityCanvas({
 
   return (
     <div ref={canvasRef} className={styles.canvasContainer}>
-      {/* Canvas Header & Tools Dropdown Modal */}
-      <div className={styles.canvasHeader}>
-        {/* Left: Tool Dropdown Trigger, Module Tabs & Category Quick Filter */}
-        <div className={styles.toolSelectorWrapper} ref={dropdownRef}>
-          <button
-            type="button"
-            className={`${styles.toolDropdownTrigger} ${dropdownOpen ? styles.toolDropdownTriggerOpen : ''}`}
-            onClick={() =>
-              setDropdownOpen((prev) => {
-                if (!prev) {
-                  setSearchQuery('');
-                  setModalCategory('all');
-                }
-                return !prev;
-              })
-            }
-            title="Open Security Modules Menu (Browse All 17 Tools)"
-            aria-label="Select security tool"
-            aria-expanded={dropdownOpen}
-            aria-haspopup="dialog"
-          >
-            <div className={`${styles.toolTriggerIconWrap} ${styles[`tile_${activeTabInfo?.category || 'assess'}`]}`}>
-              <ActiveIcon size={14} />
-            </div>
-            <div className={styles.toolTriggerTextWrap}>
-              <span className={styles.toolTriggerName}>{activeTabInfo?.name || 'Tools'}</span>
-              <span className={styles.toolTriggerCategory}>{activeCategoryLabel}</span>
-            </div>
-            <ChevronDown
-              size={13}
-              className={`${styles.toolTriggerChevron} ${dropdownOpen ? styles.toolTriggerChevronOpen : ''}`}
-            />
-          </button>
+      {mobileNavOpen && (
+        <button
+          type="button"
+          className={styles.sidebarScrim}
+          onClick={() => setMobileNavOpen(false)}
+          aria-label="Close navigation menu"
+        />
+      )}
 
-          {/* Category Quick Pills */}
-          <div className={styles.categoryPillsGroup}>
-            {(['assess', 'web', 'recon', 'defense'] as const).map((cat) => {
-              const isCurrentCat = activeTabInfo?.category === cat;
-              const toolsInCat = SECURITY_TABS.filter((t) => t.category === cat);
-              const currentIdx = toolsInCat.findIndex((t) => t.id === activeTab);
-              const nextTool = toolsInCat[(currentIdx + 1) % toolsInCat.length];
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`${styles.catPillBtn} ${isCurrentCat ? styles.catPillBtnActive : ''}`}
-                  onClick={() => handleCategoryPillClick(cat)}
-                  title={
-                    isCurrentCat
-                      ? `${cat.toUpperCase()} active (click to cycle to ${nextTool?.name || 'next module'})`
-                      : `Switch to ${cat.toUpperCase()} category (${toolsInCat[0]?.name || ''})`
-                  }
-                >
-                  {cat === 'assess' ? 'Assess' : cat === 'web' ? 'Web' : cat === 'recon' ? 'Recon' : 'Defense'}
-                </button>
-              );
-            })}
+      {/* Persistent Left Sidebar Navigation */}
+      <WorkbenchSidebar
+        activeTab={activeTab}
+        onSelectTab={onTabChange}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={toggleSidebarCollapsed}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
+
+      {/* Right Main Pane: Slim Module Header + Active Module */}
+      <div className={styles.canvasMain}>
+        <div className={styles.canvasHeader}>
+          <div className={styles.headerTitleGroup}>
             <button
               type="button"
-              className={styles.catPillBtn}
-              onClick={() => handleCategoryPillClick('all')}
-              title="Launch Security Modules Palette (All 17 tools)"
+              className={styles.iconBtn}
+              onClick={handleToggleSidebar}
+              title={sidebarCollapsed ? 'Expand modules sidebar' : 'Toggle modules sidebar'}
+              aria-label="Toggle modules sidebar"
             >
-              All (17)
+              {sidebarCollapsed && !mobileNavOpen ? (
+                <PanelLeftOpen size={14} />
+              ) : (
+                <PanelLeftClose size={14} />
+              )}
             </button>
+
+            <div className={styles.activeBreadcrumb}>
+              <div
+                className={`${styles.activeIconTile} ${styles[`tile_${activeTabInfo?.category || 'assess'}`]}`}
+              >
+                <ActiveIcon size={14} />
+              </div>
+              <div className={styles.activeTitleText}>
+                <span className={styles.activeTitleName}>{activeTabInfo?.name || 'Dashboard'}</span>
+                <span className={styles.activeTitleCategory}>{activeCategoryLabel}</span>
+              </div>
+            </div>
           </div>
 
-          {dropdownOpen &&
-            createPortal(
-              <div
-                className={styles.modalPortalOverlay}
-                onClick={() => setDropdownOpen(false)}
-                role="presentation"
-              >
-                <div
-                  className={styles.modalPortalDialog}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="Security Modules Launcher"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className={styles.modalHeaderRow}>
-                    <div className={styles.modalTitleBadge}>
-                      <ShieldAlert size={15} color="#10b981" />
-                      <span className={styles.modalHeaderTitle}>Security Modules Launcher</span>
-                      <span className={styles.modalCountBadge}>{SECURITY_TABS.length} Tools</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span className={styles.modalEscBadge}>ESC</span>
-                      <button
-                        type="button"
-                        className={styles.modalCloseBtn}
-                        onClick={() => setDropdownOpen(false)}
-                        aria-label="Close tools menu"
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Search Bar */}
-                  <div className={styles.modalSearchBox}>
-                    <Search size={15} className={styles.modalSearchIcon} />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      className={styles.modalSearchInput}
-                      placeholder="Filter by module, capability, or tool (e.g. nuclei, jwt, burp, owasp, cwe)..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') setDropdownOpen(false);
-                        if (e.key === 'Enter' && filteredTools.length > 0) {
-                          onTabChange(filteredTools[0].id);
-                          setDropdownOpen(false);
-                        }
-                      }}
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        className={styles.modalSearchClear}
-                        onClick={() => setSearchQuery('')}
-                        aria-label="Clear search"
-                      >
-                        <X size={13} />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Modal Category Filter Chips */}
-                  <div className={styles.modalCategoryChips}>
-                    {(['all', 'assess', 'web', 'recon', 'defense'] as const).map((cat) => {
-                      const count =
-                        cat === 'all'
-                          ? SECURITY_TABS.length
-                          : SECURITY_TABS.filter((t) => t.category === cat).length;
-                      return (
-                        <button
-                          key={cat}
-                          type="button"
-                          className={`${styles.modalCatChip} ${modalCategory === cat ? styles.modalCatChipActive : ''}`}
-                          onClick={() => setModalCategory(cat)}
-                        >
-                          {cat === 'all' ? 'All' : cat === 'assess' ? 'Assess' : cat === 'web' ? 'Web' : cat === 'recon' ? 'Recon' : 'Defense'}
-                          <span className={styles.modalCatCount}>{count}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Tool List */}
-                  <div className={styles.modalToolList}>
-                    {filteredTools.length === 0 ? (
-                      <div className={styles.modalNoResults}>
-                        No security tools matched "{searchQuery}". Try searching for another keyword.
-                      </div>
-                    ) : (
-                      CATEGORIES.map((cat) => {
-                        const toolsInCat = filteredTools.filter((t) => t.category === cat.id);
-                        if (toolsInCat.length === 0) return null;
-                        return (
-                          <div key={cat.id} className={styles.modalGroup}>
-                            <div className={styles.modalGroupHeader}>
-                              <span>{cat.label}</span>
-                              <span className={styles.groupCount}>{toolsInCat.length} modules</span>
-                            </div>
-                            <div className={styles.modalGroupGrid}>
-                              {toolsInCat.map((t) => {
-                                const Icon = t.icon;
-                                const isActive = activeTab === t.id;
-                                return (
-                                  <button
-                                    key={t.id}
-                                    type="button"
-                                    className={`${styles.modalToolItem} ${isActive ? styles.modalToolItemActive : ''}`}
-                                    onClick={() => {
-                                      onTabChange(t.id);
-                                      setDropdownOpen(false);
-                                    }}
-                                    title={t.tooltip}
-                                  >
-                                    <div className={`${styles.modalToolIconTile} ${styles[`tile_${t.category}`]}`}>
-                                      <Icon size={16} />
-                                    </div>
-                                    <div className={styles.modalToolInfo}>
-                                      <div className={styles.modalToolTitleRow}>
-                                        <span className={styles.modalToolName}>{t.name}</span>
-                                        {isActive && (
-                                          <span className={styles.activePillBadge}>
-                                            <Check size={10} /> Active
-                                          </span>
-                                        )}
-                                      </div>
-                                      <span className={styles.modalToolDesc}>{t.tooltip}</span>
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Modal Footer with Shortcuts */}
-                  <div className={styles.modalFooterRow}>
-                    <div className={styles.footerHints}>
-                      <span><span className={styles.kbdBadge}>↑↓</span> Navigate</span>
-                      <span><span className={styles.kbdBadge}>↵</span> Select</span>
-                      <span><span className={styles.kbdBadge}>ESC</span> Close</span>
-                    </div>
-                    <div className={styles.footerCurrent}>
-                      Current Module: <strong>{activeTabInfo?.name || 'Dashboard'}</strong>
-                    </div>
-                  </div>
-                </div>
-              </div>,
-              document.body
-            )}
-        </div>
-
-        {/* Action Controls */}
-        <div className={styles.controlsGroup}>
-          <button
-            className={styles.iconBtn}
-            onClick={() => eventBus.publish('open-ingest', undefined)}
-            title="Ingest Scan Artifact (Burp, Nmap, Nuclei, SARIF)"
-            aria-label="Ingest scan artifact"
-          >
-            <UploadCloud size={14} color="#38bdf8" />
-          </button>
-
-          <button
-            className={styles.aiCoPilotBtn}
-            onClick={handleAskAIWithActiveContext}
-            title="Ask AI with automatic context of active tool and current inputs"
-          >
-            <Sparkles size={13} />
-            <span>Ask AI</span>
-          </button>
-
-          <button
-            className={styles.iconBtn}
-            onClick={() => void toggleFullscreen()}
-            title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Canvas'}
-            aria-label={isFullscreen ? 'Exit fullscreen' : 'Maximize canvas'}
-          >
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-
-          {onClose && (
+          <div className={styles.controlsGroup}>
             <button
+              type="button"
               className={styles.iconBtn}
-              onClick={onClose}
-              title="Close Security Workbench"
-              aria-label="Close security workbench"
+              onClick={() => void pullExtensionInbox(true)}
+              disabled={syncingExtension}
+              title="Pull queued Workspace / HAR push from BountyChecklist browser extension"
+              aria-label="Sync from browser extension"
             >
-              <X size={14} />
+              <Download size={14} color={syncingExtension ? '#94a3b8' : '#34d399'} />
             </button>
-          )}
-        </div>
-      </div>
 
-      {/* Tab Panels */}
-      <div className={styles.tabContent}>
-        <Suspense
-          fallback={
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                height: '100%',
-                color: 'var(--text-muted, #94a3b8)',
-                fontSize: '0.85rem',
-                gap: '0.5rem',
-              }}
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={() => eventBus.publish('open-ingest', undefined)}
+              title="Ingest Scan Artifact (Burp, HAR, BountyChecklist, Nmap, Nuclei, SARIF)"
+              aria-label="Ingest scan artifact"
             >
+              <UploadCloud size={14} color="#38bdf8" />
+            </button>
+
+            <button
+              type="button"
+              className={styles.aiCoPilotBtn}
+              onClick={handleAskAIWithActiveContext}
+              title="Ask AI with automatic context of active tool and current inputs"
+            >
+              <Sparkles size={13} />
+              <span>Ask AI</span>
+            </button>
+
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={() => void toggleFullscreen()}
+              title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Canvas'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Maximize canvas'}
+            >
+              {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+
+            {onClose && (
+              <button
+                type="button"
+                className={styles.iconBtn}
+                onClick={onClose}
+                title="Close Security Workbench"
+                aria-label="Close security workbench"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Tab Panels */}
+        <div className={styles.tabContent}>
+          <Suspense
+            fallback={
               <div
                 style={{
-                  width: '18px',
-                  height: '18px',
-                  border: '2px solid rgba(16, 185, 129, 0.2)',
-                  borderTopColor: '#10b981',
-                  borderRadius: '50%',
-                  animation: 'spin 0.8s linear infinite',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100%',
+                  color: 'var(--text-muted, #94a3b8)',
+                  fontSize: '0.85rem',
+                  gap: '0.5rem',
                 }}
-              />
-              Loading Security Module...
-            </div>
-          }
-        >
-          {SECURITY_TABS.map((t) => {
-            if (!visitedTabs.has(t.id)) return null;
-            const isActive = activeTab === t.id;
-            return (
-              <div
-                key={t.id}
-                className={styles.modulePanel}
-                style={{ display: isActive ? 'flex' : 'none' }}
-                aria-hidden={!isActive}
               >
-                <ModuleErrorBoundary moduleName={t.name}>
-                  {renderSecurityModule(t.id)}
-                </ModuleErrorBoundary>
+                <div
+                  style={{
+                    width: '18px',
+                    height: '18px',
+                    border: '2px solid rgba(16, 185, 129, 0.2)',
+                    borderTopColor: '#10b981',
+                    borderRadius: '50%',
+                    animation: 'spin 0.8s linear infinite',
+                  }}
+                />
+                Loading Security Module...
               </div>
-            );
-          })}
-        </Suspense>
+            }
+          >
+            {SECURITY_TABS.map((t) => {
+              if (!visitedTabs.has(t.id)) return null;
+              const isActive = activeTab === t.id;
+              return (
+                <div
+                  key={t.id}
+                  className={styles.modulePanel}
+                  style={{ display: isActive ? 'flex' : 'none' }}
+                  aria-hidden={!isActive}
+                >
+                  <ModuleErrorBoundary moduleName={t.name}>
+                    {renderSecurityModule(t.id)}
+                  </ModuleErrorBoundary>
+                </div>
+              );
+            })}
+          </Suspense>
+        </div>
       </div>
     </div>
   );

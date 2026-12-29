@@ -84,7 +84,7 @@ export const SECURITY_TAB_META: Record<SecurityTab, TabMeta> = {
   },
   sandbox: {
     name: 'Sandbox', category: 'recon', icon: Terminal,
-    tooltip: 'In-Browser Python Wasm Runtime', keywords: ['python', 'pyodide', 'wasm', 'scripts'],
+    tooltip: 'In-Browser Python Wasm Script Sandbox · Container shell opens from the floating + dock', keywords: ['python', 'pyodide', 'wasm', 'scripts', 'docker', 'shell', 'terminal', 'sandbox'],
   },
   auditor: {
     name: 'SAST Audit', category: 'defense', icon: ShieldAlert,

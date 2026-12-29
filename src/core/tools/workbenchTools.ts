@@ -23,7 +23,11 @@ export type WorkbenchToolId =
   | 'evidence_record'
   | 'checklist_update'
   | 'notemap_record'
-  | 'external_cli_runner';
+  | 'external_cli_runner'
+  | 'sandbox_exec'
+  | 'sandbox_read_file'
+  | 'sandbox_write_file'
+  | 'sandbox_list_files';
 
 export interface ToolExecutionResult {
   executed: boolean;
@@ -344,6 +348,179 @@ export async function executeWorkbenchTool(
         status: 'requires_local_runner',
         suggestedCommand: cmdPreview,
         summary: `Local companion runner is not connected in Browser Core mode. Run manually inside authorized scope and import output via Ingest Artifact: \`${cmdPreview}\``,
+      };
+    }
+
+    case 'sandbox_exec': {
+      const command = typeof params.command === 'string' ? params.command.trim() : '';
+      if (!command) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: 'sandbox_exec requires a non-empty "command" string.',
+        };
+      }
+      if (!runnerClient.isConfigured()) {
+        return {
+          executed: false,
+          status: 'requires_local_runner',
+          suggestedCommand: command,
+          summary: `Local companion runner with Docker sandbox is not connected. Run \`${command}\` inside the authorized sandbox or start companion/nexus-runner.`,
+        };
+      }
+      const cwd = typeof params.cwd === 'string' ? params.cwd : undefined;
+      const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : undefined;
+      const env =
+        params.env && typeof params.env === 'object'
+          ? (params.env as Record<string, string>)
+          : undefined;
+
+      const res = await runnerClient.sandboxExec(projectId, command, { cwd, timeoutMs, env });
+      if (!res.runId) {
+        return {
+          executed: false,
+          status:
+            res.status === 'blocked'
+              ? 'blocked'
+              : res.status === 'requires_local_runner'
+                ? 'requires_local_runner'
+                : 'error',
+          suggestedCommand: command,
+          summary: `Sandbox execution rejected: ${res.reason || 'companion runner unavailable.'}`,
+        };
+      }
+
+      const exitCode = res.exitCode ?? 0;
+      const outputText = [res.stdout || '', res.stderr || '']
+        .filter(Boolean)
+        .join('\n--- stderr ---\n');
+      const ev = await evidenceVault.recordEvidence({
+        projectId,
+        title: `Docker Sandbox: ${command.slice(0, 80)}`,
+        type: 'log_output',
+        content: `$ ${command}\nExit Code: ${exitCode}\nDuration: ${res.durationMs ?? 0}ms${res.timedOut ? ' (timed out)' : ''}${res.stopped ? ' (stopped)' : ''}\n\n${outputText}`.slice(0, 64_000),
+      });
+
+      return {
+        executed: true,
+        status: exitCode === 0 ? 'ok' : 'error',
+        suggestedCommand: command,
+        summary: `Sandbox executed \`${command.slice(0, 120)}\` (exit=${exitCode}, ${res.durationMs ?? 0}ms)${res.timedOut ? ' [timed out]' : ''}.`,
+        data: {
+          runId: res.runId,
+          exitCode,
+          stdout: (res.stdout || '').slice(0, 32_000),
+          stderr: (res.stderr || '').slice(0, 32_000),
+          durationMs: res.durationMs,
+          truncated: res.truncated,
+          timedOut: res.timedOut,
+          stopped: res.stopped,
+        },
+        evidenceIds: [ev.id],
+        evidenceHashes: [ev.sha256Hash],
+        facts: [
+          `Sandbox ran: ${command.slice(0, 80)} (exit=${exitCode}, sha256:${ev.sha256Hash.slice(0, 12)})`,
+        ],
+      };
+    }
+
+    case 'sandbox_read_file': {
+      const filePath = typeof params.path === 'string' ? params.path.trim() : '';
+      if (!filePath) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: 'sandbox_read_file requires a "path" inside /workspace.',
+        };
+      }
+      if (!runnerClient.isConfigured()) {
+        return {
+          executed: false,
+          status: 'requires_local_runner',
+          summary: 'Local companion runner with Docker sandbox is not connected.',
+        };
+      }
+      const res = await runnerClient.sandboxReadFile(projectId, filePath);
+      if (!res.ok) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: `Failed to read sandbox file "${filePath}": ${res.error || 'unknown error'}`,
+        };
+      }
+      return {
+        executed: true,
+        status: 'ok',
+        summary: `Read sandbox file ${res.path || filePath} (${(res.content || '').length} chars${res.truncated ? ', truncated' : ''}).`,
+        data: { path: res.path, content: res.content, truncated: res.truncated },
+      };
+    }
+
+    case 'sandbox_write_file': {
+      const filePath = typeof params.path === 'string' ? params.path.trim() : '';
+      const content = typeof params.content === 'string' ? params.content : '';
+      if (!filePath) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: 'sandbox_write_file requires a "path" inside /workspace.',
+        };
+      }
+      if (!runnerClient.isConfigured()) {
+        return {
+          executed: false,
+          status: 'requires_local_runner',
+          summary: 'Local companion runner with Docker sandbox is not connected.',
+        };
+      }
+      const res = await runnerClient.sandboxWriteFile(projectId, filePath, content);
+      if (!res.ok) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: `Failed to write sandbox file "${filePath}": ${res.error || 'unknown error'}`,
+        };
+      }
+      const ev = await evidenceVault.recordEvidence({
+        projectId,
+        title: `Sandbox file written: ${res.path || filePath}`,
+        type: 'source_snippet',
+        content: `Path: ${res.path || filePath}\nBytes: ${res.bytes ?? content.length}\n\n${content}`.slice(0, 64_000),
+      });
+      return {
+        executed: true,
+        status: 'ok',
+        summary: `Wrote ${res.bytes ?? content.length} bytes to sandbox ${res.path || filePath}.`,
+        data: { path: res.path, bytes: res.bytes },
+        evidenceIds: [ev.id],
+        evidenceHashes: [ev.sha256Hash],
+        facts: [`Sandbox file: ${res.path || filePath} (${res.bytes ?? content.length} bytes)`],
+      };
+    }
+
+    case 'sandbox_list_files': {
+      const dir =
+        typeof params.path === 'string' && params.path.trim() ? params.path.trim() : '/workspace';
+      if (!runnerClient.isConfigured()) {
+        return {
+          executed: false,
+          status: 'requires_local_runner',
+          summary: 'Local companion runner with Docker sandbox is not connected.',
+        };
+      }
+      const res = await runnerClient.sandboxListFiles(projectId, dir);
+      if (!res.ok) {
+        return {
+          executed: false,
+          status: 'error',
+          summary: `Failed to list sandbox directory "${dir}": ${res.error || 'unknown error'}`,
+        };
+      }
+      return {
+        executed: true,
+        status: 'ok',
+        summary: `Listed sandbox directory ${res.path || dir}.`,
+        data: { path: res.path, listing: (res.listing || '').slice(0, 16_000) },
       };
     }
   }

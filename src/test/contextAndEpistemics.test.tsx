@@ -271,12 +271,13 @@ describe('Phase 3 Context-Aware Copilot, Epistemic Status & Cross-Module Integra
   });
 
   it('connects HttpStudio File Finding, ChecklistTracker linked findings, ReportStudio AI Draft, and CommandPalette Arena event', async () => {
-    // 1. HttpStudio -> File Finding
+    // 1. HttpStudio -> load sample data -> File Finding
     render(
       <ToastProvider>
         <HttpStudio onSendToAI={vi.fn()} />
       </ToastProvider>
     );
+    fireEvent.click(screen.getByRole('button', { name: /Sample Data/i }));
     fireEvent.click(screen.getByRole('button', { name: /File Finding/i }));
 
     await waitFor(async () => {

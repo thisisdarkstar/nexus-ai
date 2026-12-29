@@ -369,6 +369,12 @@ export interface ReconAsset {
   createdAt?: number;
 }
 
+export type ChecklistDetailBlock =
+  | { type: 'text'; text: string }
+  | { type: 'code'; lang?: string; code: string }
+  | { type: 'list'; text: string }
+  | { type: 'links'; urls: string[] };
+
 export interface SecurityChecklistItem {
   id: string;
   category: string;
@@ -377,6 +383,14 @@ export interface SecurityChecklistItem {
   description: string;
   status: 'untested' | 'pass' | 'fail' | 'na';
   evidence?: string;
+  categoryId?: string;
+  section?: string;
+  details?: ChecklistDetailBlock[];
+  commands?: string[];
+  linkedCategories?: string[];
+  payloadCategory?: string;
+  references?: string[];
+  notes?: string;
 }
 
 export interface AuditReport {

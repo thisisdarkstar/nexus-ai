@@ -1,9 +1,12 @@
 import type {
   VulnerabilityFinding,
   ScopeItem,
+  SecurityChecklistItem,
   ReconAsset,
   SecurityTab,
 } from '../../types';
+import type { BountyWorkspaceVariables } from '../../services/bounty/BountyDataService';
+import type { HuntingProfile } from '../../services/bounty/huntingProfileStore';
 
 export interface SecurityEventMap {
   // Vulnerability Findings & Reports
@@ -14,6 +17,7 @@ export interface SecurityEventMap {
 
   // Scope & Boundary Enforcement
   'scope:added': { items: ScopeItem[]; projectId?: string };
+  'scope:changed': { items: ScopeItem[]; projectId?: string };
   'scope:updated': { id: string; patch: Partial<ScopeItem> };
   'scope:deleted': { id: string };
 
@@ -52,6 +56,24 @@ export interface SecurityEventMap {
     status: 'pass' | 'fail' | 'untested' | 'na';
     evidence?: string;
   };
+  'checklist:imported': {
+    items: SecurityChecklistItem[];
+    projectId?: string;
+  };
+  'bounty:workspace-vars': {
+    vars: BountyWorkspaceVariables;
+    projectId?: string;
+  };
+  'bounty:open-payload-category': {
+    category: string;
+  };
+  'bounty:hunting-profile': {
+    profile: HuntingProfile;
+    projectId?: string;
+  };
+  'workbench:inject-http-payload': {
+    payload: string;
+  };
 
   // SAST Code Auditor
   'audit:load-code': { code: string; language?: string };
@@ -74,6 +96,9 @@ export interface SecurityEventMap {
     notes?: string;
     accent?: 'slate' | 'emerald' | 'sky' | 'amber' | 'rose' | 'violet';
   };
+
+  // Floating sandbox terminal bridge
+  'terminal:open': void;
 
   // WorkbenchBridge domain events
   'workbench:add-finding': VulnerabilityFinding;

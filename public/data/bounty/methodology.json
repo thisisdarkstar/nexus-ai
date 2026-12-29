@@ -1,0 +1,173 @@
+{
+  "version": "1.0.0",
+  "updated": "2026-12-23",
+  "title": "Testing Methodology",
+  "subtitle": "Phase-based workflow from recon to reporting — click any linked category to jump straight into the checklists and payloads.",
+  "phases": [
+    {
+      "id": "recon",
+      "icon": "🔎",
+      "name": "Recon & Surface Mapping",
+      "goal": "Map the attack surface, collect live endpoints and parameters, and mine client code for secrets before touching inputs.",
+      "steps": [
+        "Confirm program scope, rules of engagement, and out-of-scope assets.",
+        "Enumerate subdomains and assets (subfinder, amass, certificate transparency).",
+        "Probe live hosts and fingerprint the stack (httpx -sc -title -tech-detect).",
+        "Collect historical URLs and crawl, then dedupe (waybackurls, gau, katana, anew).",
+        "Mine JavaScript bundles, source maps, and public repos for endpoints and secrets (jsluice, trufflehog).",
+        "Discover hidden parameters and sensitive files with targeted wordlists, not blind noise."
+      ],
+      "categories": ["modern-recon", "bug-bounty-dorks", "parameters", "sensitive-endpoints", "subdomain-takeover", "nuclei-templates"],
+      "commands": [
+        "subfinder -d target.com -silent | httpx -silent -sc -title -tech-detect -o live.txt",
+        "waybackurls target.com | anew urls.txt",
+        "katana -u https://target.com -jc -d 3 -o crawl.txt",
+        "grep -E '\\.js(\\?|$)' crawl.txt | httpx -silent -mc 200 -o js.txt",
+        "jsluice urls js/*.js",
+        "trufflehog filesystem ./js --only-verified"
+      ]
+    },
+    {
+      "id": "auth",
+      "icon": "🔐",
+      "name": "Authentication & Authorization",
+      "goal": "Break identity, session, and object-level authorization boundaries between users, roles, and tenants.",
+      "steps": [
+        "Map auth flows: registration, login, password reset, MFA, SSO/OAuth/SAML, and API tokens.",
+        "Create two accounts (and two tenants if possible) to compare access on every object reference.",
+        "Test horizontal (IDOR/BOLA) and vertical (BFLA) access control on APIs and UI endpoints.",
+        "Inspect JWT/OAuth/SAML validation: algorithm, signature, audience, redirect_uri, PKCE, state.",
+        "Check session handling: cookie flags, fixation, CSRF, logout invalidation, and 2FA bypasses.",
+        "Look for privilege escalation via mass assignment, role parameters, and hidden admin routes."
+      ],
+      "categories": ["authentication", "api-authentication", "api-authorization", "2fa-bypass", "oauth-vulnerabilities", "jwt-testing", "saml-sso", "idor-vulnerability", "403-bypass", "csrf", "cookie--attack", "reset-password", "register-vulnerability", "acount-takeover", "mass-assignment"],
+      "commands": [
+        "# Compare authorization across accounts with the same request",
+        "curl -s -o /dev/null -w '%{http_code} %{size_download}\\n' -H \"Authorization: Bearer $TOKEN_A\" https://target.example/api/v1/users/1",
+        "curl -s -o /dev/null -w '%{http_code} %{size_download}\\n' -H \"Authorization: Bearer $TOKEN_B\" https://target.example/api/v1/users/1",
+        "",
+        "# Inspect JWT header and payload claims",
+        "echo \"$JWT\" | cut -d. -f1,2 | tr '.' '\\n' | while read p; do echo \"$p==\" | base64 -d 2>/dev/null; echo; done"
+      ]
+    },
+    {
+      "id": "injection",
+      "icon": "💉",
+      "name": "Input Injection",
+      "goal": "Test every input-to-sink path on the server: SQL, NoSQL, commands, templates, files, XML, and LLM prompts.",
+      "steps": [
+        "List all inputs: query, path, headers, cookies, JSON/XML bodies, file names, and uploaded content.",
+        "Test SQL/NoSQL/LDAP/XPath injection with targeted top payloads, then confirm with a single repeatable PoC.",
+        "Test command injection and RCE separators with harmless commands (id, whoami, sleep).",
+        "Test SSTI with arithmetic probes, LFI/path traversal with /etc/passwd, and XXE with file/SSRF probes.",
+        "Test file uploads for extension/MIME bypass, traversal filenames, and stored execution.",
+        "Test GraphQL introspection, batching, and query-cost abuse; test AI/LLM prompt injection and tool abuse separately.",
+        "Prefer OOB confirmation (collaborator) for blind injection and keep requests minimal."
+      ],
+      "categories": ["sql-injection", "nosql-injection", "ldap-injection", "xpath-injection", "cmd-injection", "command-injection", "rce", "ssti", "ssti-techniques", "path-traversal", "lfi", "file-upload", "xxe", "xxe-vulnerabilities", "graphql", "graphql-injection", "deserialization", "prototype-pollution", "ai-llm-security"],
+      "commands": [
+        "# Filter the top payloads for a category, then test one at a time",
+        "jq -r '.payloads[]' payloads/sql-injection.json | head -20",
+        "",
+        "# Time-based confirmation (single request)",
+        "curl -s -o /dev/null -w '%{time_total}\\n' 'https://target.example/search?q=1%27%3BSELECT%20pg_sleep(5)--'",
+        "",
+        "# Out-of-band probe using a collaborator host",
+        "curl -s 'https://target.example/fetch?url=http://COLLAB.example/'"
+      ]
+    },
+    {
+      "id": "protocol",
+      "icon": "🌐",
+      "name": "Protocol, HTTP & Caching",
+      "goal": "Attack the HTTP layer between client, proxy, and origin: parsing, headers, desync, and shared caches.",
+      "steps": [
+        "Identify front-end/back-end stack and caching layers (CDN, reverse proxy, app server).",
+        "Test HTTP request smuggling/desync: CL.TE, TE.CL, TE.TE, H2.CL/H2.TE, CL.0, and h2c upgrades.",
+        "Test host header injection across password reset, routing, and absolute URL generation.",
+        "Test CRLF/header injection in redirects and response headers.",
+        "Test web cache poisoning and cache deception with unkeyed headers and path normalization tricks.",
+        "Check WebSocket handshake auth, origin validation, and cross-site hijacking."
+      ],
+      "categories": ["http-smuggling", "http-modern-protocols", "websocket-attacks", "crlf-injection", "host-header-injection", "web-cache-poisoning"],
+      "commands": [
+        "# Keep path tricks intact through curl",
+        "curl --path-as-is -s -D - 'https://target.example/%2e%2e/admin' -o /dev/null",
+        "",
+        "# Look for cache behaviour with an unkeyed header (use a unique canary)",
+        "curl -s -D - https://target.example/ -H 'X-Forwarded-Host: canary.example' | grep -iE 'x-cache|age|cf-cache|via'"
+      ]
+    },
+    {
+      "id": "client",
+      "icon": "🧩",
+      "name": "Client-Side & Business Logic",
+      "goal": "Find browser-side execution, cross-origin leaks, and workflow flaws that turn normal features into impact.",
+      "steps": [
+        "Trace DOM sources to sinks: location, hash, postMessage, innerHTML, eval, srcdoc, and framework escapes.",
+        "Test XSS/HTML injection with context-appropriate payloads from Top payloads before full-list fuzzing.",
+        "Check CORS configurations, open redirects, and postMessage origin validation.",
+        "Test CSRF protections, SameSite behavior, and clickjacking-sensitive flows.",
+        "Test business logic: price/quantity tampering, negative values, race conditions, step skipping, and replay.",
+        "Test IDOR/BOLA from the UI flows and hidden parameters exposed in JS bundles.",
+        "Check CSP/Trusted Types, DOM clobbering, and XS-Leaks where isolation matters."
+      ],
+      "categories": ["xss", "html-injection", "client-side-attacks", "rxss", "cors", "open-redirect", "csrf", "prototype-pollution", "websocket-attacks", "bussiness-logic", "race-conditions", "mass-assignment", "idor-vulnerability", "graphql-injection"],
+      "commands": [
+        "# Grep JS bundles for dangerous DOM sinks and message handlers",
+        "grep -nE 'innerHTML|outerHTML|document\\.write|eval\\(|new Function|postMessage|location\\.(hash|search)|dangerouslySetInnerHTML' js/*.js",
+        "",
+        "# Replay a captured request and change one parameter at a time",
+        "curl -s -X POST https://target.example/api/cart -H 'Content-Type: application/json' -H \"Cookie: $COOKIE\" --data-raw '{\"itemId\":1,\"quantity\":1,\"price\":0}'"
+      ]
+    },
+    {
+      "id": "infra",
+      "icon": "☁️",
+      "name": "Infrastructure, Cloud & Supply Chain",
+      "goal": "Escalate from web bugs into cloud credentials, CI/CD pipelines, and platform-specific weaknesses.",
+      "steps": [
+        "Use SSRF/LFI/file-upload findings to probe cloud metadata endpoints (AWS IMDSv2, GCP, Azure).",
+        "Check subdomain takeover fingerprints and dangling DNS records.",
+        "Review CI/CD workflows and OIDC trust policies for untrusted code execution paths.",
+        "Test edge/serverless platforms: Firebase/Supabase rules, Vercel/Netlify/Workers misconfigs, exposed source maps.",
+        "Check CMS/framework surfaces (WordPress, AEM, Django, Symfony) for known endpoints and misconfigurations.",
+        "Test AI/LLM integrations for tool-calling SSRF, MCP trust boundaries, and cross-tenant RAG leakage."
+      ],
+      "categories": ["cloud-edge", "cicd-supply-chain", "ssrf", "ssrf-techniques", "cloud-metadata", "subdomain-takeover", "ai-llm-security", "wordpress-testing", "aem-misconfiguration", "hacking-django", "hacking-symfony"],
+      "commands": [
+        "# AWS IMDSv2 (via SSRF or server-side context)",
+        "curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 21600'",
+        "curl -s -H 'X-aws-ec2-metadata-token: <TOKEN>' http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+        "",
+        "# GCP / Azure metadata",
+        "curl -s -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        "curl -s -H 'Metadata: true' 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/'"
+      ]
+    },
+    {
+      "id": "reporting",
+      "icon": "🧾",
+      "name": "Reporting & Impact",
+      "goal": "Turn a confirmed finding into a clear, reproducible, well-triaged report with business impact and remediation.",
+      "steps": [
+        "Write a one-line summary and state the exact security boundary crossed.",
+        "List prerequisites, affected roles/tenants, and minimal reproduction steps with evidence.",
+        "Quantify impact (data exposure, account takeover, financial loss, availability) instead of just restating the bug class.",
+        "Redact third-party data and use a single clean PoC; mention only in-scope assets.",
+        "Suggest concrete remediation and retest steps.",
+        "Check for duplicates and align severity with the program's taxonomy/CVSS."
+      ],
+      "categories": ["reporting-impact"],
+      "commands": [
+        "## Summary",
+        "## Impact",
+        "## Steps to Reproduce",
+        "1. ",
+        "## Proof of Concept",
+        "## Remediation",
+        "## References / CVSS"
+      ]
+    }
+  ]
+}

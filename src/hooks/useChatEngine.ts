@@ -5,6 +5,7 @@ import { estimateTokens } from '../lib/tokens';
 import { useUndoRedo } from '../lib/useUndoRedo';
 import { vaultStore } from '../lib/rag/vaultStore';
 import { securityContextBuilder } from '../lib/security/SecurityContextBuilder';
+import { recordLlmCall } from '../services/telemetry/llmRecordStore';
 import type {
   Message,
   Chat,
@@ -466,6 +467,17 @@ export function useChatEngine({
       const duration = ((Date.now() - startTime) / 1000).toFixed(1);
       const finalThinkingTime = thinkingTracker.finalize(accumulated);
       const wasCancelled = stopRef.current || !!abortRef.current?.signal.aborted;
+      recordLlmCall({
+        provider: settings.provider,
+        model: settings.openaiModel || settings.provider,
+        latencyMs: Date.now() - startTime,
+        promptTokensEst: estimateTokens(
+          `${effectiveSystemPrompt || ''}\n${history[history.length - 1]?.content || ''}`
+        ),
+        outputTokensEst: estimateTokens(accumulated),
+        promptExcerpt: history[history.length - 1]?.content || '',
+        status: wasCancelled ? 'cancelled' : accumulated ? 'ok' : 'error',
+      });
       const finalMessages: Message[] = [
         ...history,
         {
@@ -654,6 +666,17 @@ export function useChatEngine({
       const duration = ((Date.now() - startTime) / 1000).toFixed(1);
       const finalThinkingTime = thinkingTracker.finalize(accumulated);
       const wasCancelled = stopRef.current || !!abortRef.current?.signal.aborted;
+      recordLlmCall({
+        provider: settings.provider,
+        model: settings.openaiModel || settings.provider,
+        latencyMs: Date.now() - startTime,
+        promptTokensEst: estimateTokens(
+          `${effectiveSystemPrompt || ''}\n${history[history.length - 1]?.content || ''}`
+        ),
+        outputTokensEst: estimateTokens(accumulated),
+        promptExcerpt: history[history.length - 1]?.content || '',
+        status: wasCancelled ? 'cancelled' : accumulated ? 'ok' : 'error',
+      });
       const finalMessages: Message[] = [
         ...history,
         {

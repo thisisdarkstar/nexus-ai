@@ -35,27 +35,6 @@ interface NoteMapStudioProps {
   onSendToAI?: (prompt: string) => void;
 }
 
-const FAB_POS_KEY = 'nexus_notemap_fab_pos';
-
-function getInitialFabPos(): { x: number; y: number } {
-  if (typeof window === 'undefined') return { x: 18, y: 680 };
-  try {
-    const raw = window.localStorage.getItem(FAB_POS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { x?: number; y?: number };
-      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return {
-          x: Math.min(Math.max(12, parsed.x), Math.max(12, window.innerWidth - 190)),
-          y: Math.min(Math.max(64, parsed.y), Math.max(64, window.innerHeight - 54)),
-        };
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return { x: 18, y: Math.max(80, window.innerHeight - 58) };
-}
-
 export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [hasMounted, setHasMounted] = useState(false);
@@ -136,70 +115,6 @@ export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioPr
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen]);
 
-  // Draggable Floating Action Button state
-  const [fabPos, setFabPos] = useState<{ x: number; y: number }>(getInitialFabPos);
-  const fabDragRef = useRef<{
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    dragged: boolean;
-  } | null>(null);
-
-  useEffect(() => {
-    const onResize = () => {
-      setFabPos((prev) => ({
-        x: Math.min(Math.max(12, prev.x), Math.max(12, window.innerWidth - 190)),
-        y: Math.min(Math.max(64, prev.y), Math.max(64, window.innerHeight - 54)),
-      }));
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const drag = fabDragRef.current;
-      if (!drag) return;
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-        drag.dragged = true;
-      }
-      if (!drag.dragged) return;
-      const next = {
-        x: Math.min(Math.max(12, drag.origX + dx), Math.max(12, window.innerWidth - 190)),
-        y: Math.min(Math.max(64, drag.origY + dy), Math.max(64, window.innerHeight - 54)),
-      };
-      setFabPos(next);
-    };
-
-    const onUp = () => {
-      const drag = fabDragRef.current;
-      if (!drag) return;
-      if (drag.dragged) {
-        setFabPos((curr) => {
-          try {
-            window.localStorage.setItem(FAB_POS_KEY, JSON.stringify(curr));
-          } catch {
-            // ignore
-          }
-          return curr;
-        });
-      }
-      setTimeout(() => {
-        fabDragRef.current = null;
-      }, 0);
-    };
-
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, []);
-
   const activeDoc =
     workspace.documents.find((d) => d.id === workspace.activeDocId) || workspace.documents[0];
 
@@ -270,33 +185,6 @@ export default function NoteMapStudio({ projectId, onSendToAI }: NoteMapStudioPr
 
   return (
     <>
-      {/* Draggable Floating Launcher Button (accessible from anywhere) */}
-      <button
-        type="button"
-        aria-label={isOpen ? 'Close Notes & Mindmap' : 'Open Notes & Mindmap'}
-        title="Notes & Attack Mindmap (Ctrl+Shift+M) · Drag to reposition"
-        className={`${styles.floatingTrigger} ${isOpen ? styles.floatingTriggerOpen : ''}`}
-        style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          fabDragRef.current = {
-            startX: e.clientX,
-            startY: e.clientY,
-            origX: fabPos.x,
-            origY: fabPos.y,
-            dragged: false,
-          };
-        }}
-        onClick={() => {
-          if (fabDragRef.current?.dragged) return;
-          setIsOpen((prev) => !prev);
-        }}
-      >
-        <Brain size={15} />
-        <span>Notes &amp; Map</span>
-        <span className={styles.shortcutPill}>Ctrl+Shift+M</span>
-      </button>
-
       {/* Persistent Floating Studio Window */}
       {hasMounted && activeDoc && (
         <div

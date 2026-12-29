@@ -9,9 +9,13 @@ import {
   Moon,
   FolderKanban,
   Trash2,
+  Download,
+  FolderUp,
+  HardDrive,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
 import NexusLogo from '../common/NexusLogo';
+import type { DiskVaultStatus } from '../../services/persistence/DiskVaultService';
 import type { Project, SecurityTab } from '../../types';
 import styles from './WorkbenchHeader.module.css';
 
@@ -22,6 +26,9 @@ interface WorkbenchHeaderProps {
   onCreateProject: (name: string) => Promise<void>;
   onDeleteProject: () => void;
   canDeleteProject: boolean;
+  onExportProject?: () => void;
+  onImportProjectFile?: (file: File) => void;
+  diskVaultStatus?: DiskVaultStatus;
   activeTab: SecurityTab;
   onTabChange: (tab: SecurityTab) => void;
   scopeCount: number;
@@ -41,6 +48,9 @@ export default function WorkbenchHeader({
   onCreateProject,
   onDeleteProject,
   canDeleteProject,
+  onExportProject,
+  onImportProjectFile,
+  diskVaultStatus,
   activeTab: _activeTab,
   onTabChange,
   scopeCount,
@@ -67,6 +77,7 @@ export default function WorkbenchHeader({
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const projectNameRef = useRef<HTMLInputElement>(null);
+  const projectImportInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (creatingProject) projectNameRef.current?.focus();
@@ -121,6 +132,68 @@ export default function WorkbenchHeader({
             >
               <Trash2 size={13} color="#f87171" />
             </button>
+          )}
+          {onExportProject && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={onExportProject}
+              title="Export active project (.nexus bundle)"
+              aria-label="Export active project"
+            >
+              <Download size={13} color="#38bdf8" />
+            </button>
+          )}
+          {onImportProjectFile && (
+            <>
+              <input
+                ref={projectImportInputRef}
+                type="file"
+                accept=".nexus,.json"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) onImportProjectFile(file);
+                }}
+              />
+              <button
+                type="button"
+                className={styles.iconBtn}
+                onClick={() => projectImportInputRef.current?.click()}
+                title="Import project bundle or full archive (.nexus / .json)"
+                aria-label="Import project"
+              >
+                <FolderUp size={13} color="#34d399" />
+              </button>
+            </>
+          )}
+          {diskVaultStatus && (
+            <span
+              title={
+                diskVaultStatus.state === 'synced'
+                  ? `Disk Vault auto-saved (${diskVaultStatus.vaultDir || '~/.nexus-ai/vault'})`
+                  : diskVaultStatus.state === 'syncing'
+                    ? 'Syncing engagement to disk vault...'
+                    : 'Browser-only storage active (start Dev/Runner for disk vault persistence)'
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '0 4px',
+              }}
+            >
+              <HardDrive
+                size={13}
+                color={
+                  diskVaultStatus.state === 'synced'
+                    ? '#10b981'
+                    : diskVaultStatus.state === 'syncing'
+                      ? '#38bdf8'
+                      : '#64748b'
+                }
+              />
+            </span>
           )}
         </div>
 

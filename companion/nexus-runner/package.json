@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Optional localhost-bound companion bridge enabling Nexus AI to invoke approved security CLI tools safely via execFile.",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "sandbox:build": "docker build -t nexus-sandbox:latest ."
   },
   "engines": {
     "node": ">=20.0.0"

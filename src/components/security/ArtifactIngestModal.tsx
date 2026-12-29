@@ -9,11 +9,12 @@ import {
   CheckCircle,
   Radar,
   Loader2,
+  CheckSquare,
+  Download,
 } from 'lucide-react';
 import type { ParsedArtifactResult } from '../../lib/security/artifactParsers';
-import { getActiveProjectId } from '../../core/storage/projectStorage';
-import { storageManager } from '../../core/storage/StorageManager';
 import { ingestionService } from '../../services/IngestionService';
+import { syncExtensionBridgeOnce } from '../../lib/security/useExtensionBridgeSync';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import styles from './ArtifactIngestModal.module.css';
 
@@ -29,6 +30,8 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMessage, setProgressMessage] = useState('');
+  const [isPullingExtension, setIsPullingExtension] = useState(false);
+  const [pullError, setPullError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
@@ -37,7 +40,35 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
     setParsedResult(null);
     setFileName('');
     setProgressMessage('');
+    setPullError(null);
     onClose();
+  };
+
+  const handlePullFromExtension = async () => {
+    setPullError(null);
+    setIsPullingExtension(true);
+    try {
+      const res = await syncExtensionBridgeOnce();
+      if (!res.ok) {
+        setPullError(
+          res.error ||
+            'Companion Runner offline. Start companion/nexus-runner or drop exported JSON below.'
+        );
+        return;
+      }
+      if (res.syncedCount === 0) {
+        setPullError(
+          'No queued extension pushes found. Click "Push to Nexus AI" inside BountyChecklist first, or drop your exported file below.'
+        );
+        return;
+      }
+      if (onSuccess) {
+        onSuccess(res.summaries.join(' | '));
+      }
+      handleResetAndClose();
+    } finally {
+      setIsPullingExtension(false);
+    }
   };
 
   const handleFileProcess = (file: File) => {
@@ -81,38 +112,8 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
 
   const handleConfirmImport = () => {
     if (!parsedResult) return;
-    const projectId = getActiveProjectId();
 
-    if (parsedResult.scopeItems.length > 0) {
-      workbenchBridge.addScopeItems(parsedResult.scopeItems, projectId);
-    }
-
-    if (parsedResult.findings.length > 0) {
-      parsedResult.findings.forEach((f) =>
-        workbenchBridge.addFinding(
-          {
-            ...f,
-            verificationStatus: f.verificationStatus || 'candidate',
-            sourceTool: f.sourceTool || parsedResult.sourceType,
-          },
-          projectId
-        )
-      );
-    }
-
-    if (parsedResult.reconAssets && parsedResult.reconAssets.length > 0) {
-      workbenchBridge.addReconAssets(parsedResult.reconAssets, projectId);
-    }
-
-    if (parsedResult.httpExchanges && parsedResult.httpExchanges.length > 0) {
-      void storageManager
-        .saveHttpExchanges(parsedResult.httpExchanges.map((ex) => ({ ...ex, projectId })))
-        .catch((err) => console.error('Failed to mirror HAR exchanges:', err));
-    }
-
-    if (parsedResult.rawRequests.length > 0) {
-      workbenchBridge.loadHttp(parsedResult.rawRequests[0]);
-    }
+    workbenchBridge.ingestParsedArtifact(parsedResult, { switchToHttpTab: true });
 
     if (onSuccess) {
       onSuccess(parsedResult.summary);
@@ -167,7 +168,7 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
                 type="file"
                 ref={fileInputRef}
                 style={{ display: 'none' }}
-                accept=".xml,.json,.jsonl,.txt,.nmap,.sarif,.yaml,.yml"
+                accept=".har,.xml,.json,.jsonl,.txt,.nmap,.sarif,.yaml,.yml"
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     handleFileProcess(e.target.files[0]);
@@ -179,8 +180,48 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
                 Drop security report, or click to browse
               </div>
               <div className={styles.supportedFormats}>
-                Supported formats: <strong>Burp Suite XML</strong>, <strong>Nmap XML (-oX)</strong>, <strong>Nuclei JSONL</strong>, <strong>Httpx (JSON/CLI)</strong>, <strong>Subdomains & Endpoints (.txt)</strong>, <strong>SARIF 2.1</strong>, <strong>OpenAPI</strong>
+                Supported formats: <strong>Burp Suite XML</strong>, <strong>HAR 1.2</strong>,{' '}
+                <strong>BountyChecklist Workspace JSON</strong>, <strong>Nmap XML (-oX)</strong>,{' '}
+                <strong>Nuclei JSONL</strong>, <strong>Httpx (JSON/CLI)</strong>,{' '}
+                <strong>Subdomains &amp; Endpoints (.txt)</strong>, <strong>SARIF 2.1</strong>,{' '}
+                <strong>OpenAPI</strong>
               </div>
+              <button
+                type="button"
+                className={styles.btn}
+                disabled={isPullingExtension}
+                style={{
+                  marginTop: '0.85rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  borderColor: 'rgba(16, 185, 129, 0.4)',
+                  color: '#34d399',
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handlePullFromExtension();
+                }}
+              >
+                <Download size={14} />
+                {isPullingExtension
+                  ? 'Pulling from Extension...'
+                  : 'Pull Live Push from BountyChecklist Extension'}
+              </button>
+              {pullError && (
+                <div
+                  style={{
+                    color: '#fbbf24',
+                    fontSize: '0.78rem',
+                    marginTop: '0.55rem',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                  }}
+                >
+                  <AlertTriangle size={13} /> {pullError}
+                </div>
+              )}
             </div>
           ) : (
             <div className={styles.previewCard}>
@@ -212,10 +253,20 @@ export default function ArtifactIngestModal({ isOpen, onClose, onSuccess }: Arti
                     <span>{parsedResult.findings.length} Findings</span>
                   </div>
                 )}
-                {parsedResult.rawRequests.length > 0 && (
+                {(parsedResult.httpExchanges?.length || parsedResult.rawRequests.length) > 0 && (
                   <div className={styles.statBadge}>
                     <Globe size={14} color="#34d399" />
-                    <span>{parsedResult.rawRequests.length} HTTP Requests</span>
+                    <span>
+                      {parsedResult.httpExchanges?.length
+                        ? `${parsedResult.httpExchanges.length} HTTP Exchanges`
+                        : `${parsedResult.rawRequests.length} HTTP Requests`}
+                    </span>
+                  </div>
+                )}
+                {parsedResult.checklists && parsedResult.checklists.length > 0 && (
+                  <div className={styles.statBadge}>
+                    <CheckSquare size={14} color="#60a5fa" />
+                    <span>{parsedResult.checklists.length} Checklist Checks</span>
                   </div>
                 )}
               </div>

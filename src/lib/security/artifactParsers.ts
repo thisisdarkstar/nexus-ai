@@ -2,7 +2,9 @@ import { OpenApiParser } from '../../domain/api/OpenApiParser';
 import { scannerAdapterRegistry, NucleiAdapter, SemgrepAdapter, GitleaksAdapter } from '../../adapters';
 import { isHarJsonContent, parseHarToExchanges } from '../../services/traffic/HarService';
 import type { StorageHttpExchange } from '../../core/storage/schema';
-import type { VulnerabilityFinding, ScopeItem, ReconAsset } from '../../types';
+import type { VulnerabilityFinding, ScopeItem, ReconAsset, SecurityChecklistItem } from '../../types';
+import type { BountyWorkspaceVariables } from '../../services/bounty/BountyDataService';
+import { isBountyChecklistJson, parseBountyChecklistWorkspace } from './bountyChecklistParser';
 
 export interface ParsedArtifactResult {
   sourceType:
@@ -17,11 +19,14 @@ export interface ParsedArtifactResult {
     | 'reconftw'
     | 'gitleaks'
     | 'har'
+    | 'bountychecklist'
     | 'unknown';
   summary: string;
   findings: VulnerabilityFinding[];
   scopeItems: ScopeItem[];
   reconAssets?: ReconAsset[];
+  checklists?: SecurityChecklistItem[];
+  workspaceVars?: BountyWorkspaceVariables;
   rawRequests: string[];
   httpExchanges?: StorageHttpExchange[];
 }
@@ -249,6 +254,11 @@ export function parseSecurityArtifact(content: string, fileName: string): Parsed
     return parseNucleiJson(trimmed, fileName);
   }
 
+  // 5b. Check for BugBountyChecklist Workspace Bundle JSON
+  if (isBountyChecklistJson(trimmed)) {
+    return parseBountyChecklistWorkspace(trimmed, fileName);
+  }
+
   // 6. Check for SARIF
   if (
     (trimmed.includes('"$schema"') && trimmed.includes('sarif')) ||
@@ -301,7 +311,7 @@ export function parseSecurityArtifact(content: string, fileName: string): Parsed
 
   return {
     sourceType: 'unknown',
-    summary: `Unrecognized file format for ${fileName}. Expected Burp XML, Nmap XML, Nuclei JSON, SARIF, Gitleaks JSON, HAR 1.2, OpenAPI (YAML/JSON), Httpx, Subdomains, or Endpoints list.`,
+    summary: `Unrecognized file format for ${fileName}. Expected Burp XML, Nmap XML, Nuclei JSON, SARIF, Gitleaks JSON, HAR 1.2, BountyChecklist Workspace JSON, OpenAPI (YAML/JSON), Httpx, Subdomains, or Endpoints list.`,
     findings: [],
     scopeItems: [],
     reconAssets: [],

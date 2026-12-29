@@ -99,6 +99,7 @@ describe('Phase 2 Canonical Persistence & Cross-Module Integration', () => {
       </ToastProvider>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: /Sample Data/i }));
     const fileFindingBtns = await screen.findAllByRole('button', { name: /File Finding/i });
     fireEvent.click(fileFindingBtns[0]);
     apiView.unmount();

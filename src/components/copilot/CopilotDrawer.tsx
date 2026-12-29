@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Suspense, lazy, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Sparkles,
   X,
@@ -15,21 +15,22 @@ import {
   ShieldAlert,
   Terminal,
   FileCheck,
-  FileText,
   Swords,
   PanelLeftClose,
   PanelLeft,
 } from 'lucide-react';
+import {
+  SECURITY_PERSONA_PRESETS,
+  TAB_SUGGESTIONS,
+  type SecurityPersonaPreset,
+} from './copilotPresets';
+export { SECURITY_PERSONA_PRESETS, type SecurityPersonaPreset };
 import { Virtuoso } from 'react-virtuoso';
-import TelemetryPanel from './TelemetryPanel';
-import VaultPanel from './VaultPanel';
-import PresetsPanel from './PresetsPanel';
 import { CopilotFocusSidebar, CopilotHistoryFlyout } from './CopilotFocusSidebar';
 import CopilotInputDock from './CopilotInputDock';
 import NexusLogo from '../common/NexusLogo';
 import { useChatEngine } from '../../hooks/useChatEngine';
 import MessageItem from '../chat/MessageItem';
-import AttachModal from '../chat/AttachModal';
 import SkeletonBubble from '../chat/SkeletonBubble';
 import CustomSelect, { SelectOption } from '../common/CustomSelect';
 import { vaultStore } from '../../lib/rag/vaultStore';
@@ -41,7 +42,14 @@ import {
   securityContextBuilder,
   type CopilotWorkflowKind,
 } from '../../lib/security/SecurityContextBuilder';
-import ModelArena from './ModelArena';
+import { parseBtwCommand } from '../../services/copilot/sideQuestionStore';
+
+const TelemetryPanel = lazy(() => import('./TelemetryPanel'));
+const VaultPanel = lazy(() => import('./VaultPanel'));
+const PresetsPanel = lazy(() => import('./PresetsPanel'));
+const AttachModal = lazy(() => import('../chat/AttachModal'));
+const ModelArena = lazy(() => import('./ModelArena'));
+const SideQuestionsPanel = lazy(() => import('./SideQuestionsPanel'));
 import type {
   Chat,
   Settings,
@@ -70,64 +78,6 @@ const COPILOT_TABS: Array<{
     { id: 'telemetry', label: 'Telemetry', icon: Activity },
   ];
 
-export interface SecurityPersonaPreset {
-  id: string;
-  name: string;
-  icon: React.ComponentType<{ size?: number; color?: string; className?: string }>;
-  color: string;
-  description: string;
-  systemPrompt: string;
-  samplePrompt: string;
-}
-
-export const SECURITY_PERSONA_PRESETS: SecurityPersonaPreset[] = [
-  {
-    id: 'web_appsec',
-    name: 'Web AppSec Specialist',
-    icon: ShieldAlert,
-    color: '#38bdf8',
-    description: 'Expert in OWASP Top 10, IDOR, SSRF, injection vectors, and broken access controls.',
-    systemPrompt: 'You are an elite application security engineer. Analyze HTTP requests, API schemas, and vulnerabilities with deep rigor. Provide realistic attack vectors, curl PoCs, and actionable remediation guidance adhering to OWASP WSTG.',
-    samplePrompt: 'Review my target scope and suggest a methodical testing checklist for broken object level authorization (BOLA) and injection vectors.',
-  },
-  {
-    id: 'exploit_dev',
-    name: 'Exploit & PoC Crafter',
-    icon: Terminal,
-    color: '#f59e0b',
-    description: 'Specializes in crafting weaponized Nuclei templates, Python exploit scripts, and filter bypasses.',
-    systemPrompt: 'You are a senior red-team exploit developer and vulnerability researcher. Help debug and craft robust, accurate exploit PoCs, Nuclei v3 YAML templates, and custom payloads with safe verification safeguards.',
-    samplePrompt: 'I need a custom Nuclei v3 template with precise DSL matchers and extractors for detecting an unauthenticated administrative endpoint.',
-  },
-  {
-    id: 'soc_detection',
-    name: 'SOC & Detection Engineer',
-    icon: Activity,
-    color: '#10b981',
-    description: 'Generates high-fidelity Sigma, YARA, Snort, and SIEM correlation rules for threat telemetry.',
-    systemPrompt: 'You are a principal threat detection engineer. Translate threat intelligence, CVEs, and adversary attack paths into robust Sigma, YARA, and SIEM detection rules with zero false positives.',
-    samplePrompt: 'Draft a production-grade Sigma detection rule for detecting web exploit command injection attempts in web access logs.',
-  },
-  {
-    id: 'compliance_audit',
-    name: 'Compliance & Audit Reviewer',
-    icon: FileCheck,
-    color: '#818cf8',
-    description: 'Evaluates CVSS v3.1 vector scores, risk ratings, and maps findings to NIST SP 800-53 & ISO 27001.',
-    systemPrompt: 'You are an accredited cybersecurity auditor and compliance assessor. Guide CVSS v3.1 base scoring, calculate temporal metrics, and map findings to security control frameworks (NIST SP 800-53, ISO 27001, SOC 2).',
-    samplePrompt: 'Help me calculate an accurate CVSS v3.1 vector string and score for an unauthenticated server-side request forgery (SSRF).',
-  },
-  {
-    id: 'executive_report',
-    name: 'Executive Report Writer',
-    icon: FileText,
-    color: '#ec4899',
-    description: 'Translates technical vulnerabilities into polished executive risk summaries for leadership.',
-    systemPrompt: 'You are an executive security advisor and technical writer. Translate complex technical vulnerabilities, exploit chains, and findings into clear, impactful executive summaries and remediation roadmaps for CISOs and board members.',
-    samplePrompt: 'Draft an executive briefing summarizing critical engagement risks, potential business impact, and a 30-day prioritized remediation roadmap.',
-  },
-];
-
 interface CopilotDrawerProps {
   currentChatId: string | null;
   setCurrentChatId: (id: string | null) => void;
@@ -152,26 +102,6 @@ interface CopilotDrawerProps {
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
 }
-
-const TAB_SUGGESTIONS: Record<SecurityTab, string[]> = {
-  dashboard: ['Summarize overall engagement risk posture', 'Identify highest priority remediation items'],
-  reports: ['Draft an executive summary for this engagement', 'Review CVSS scoring for the top finding'],
-  scope: ['Suggest a test plan for in-scope assets', 'Find scope gaps and blind spots'],
-  checklists: ['Explain verification steps for OWASP WSTG-INPV-01', 'Generate test cases for API authentication checks'],
-  http_studio: ['Review this request for BOLA and injection risks', 'Propose security header improvements'],
-  api_studio: ['Find broken authorization in this API contract', 'Map endpoints to OWASP API Top 10 risks'],
-  payloads: ['Suggest safe payload variations for this target', 'Explain when each reverse shell technique works'],
-  decoders: ['Identify the encoding on this artifact', 'Analyze JWT claims and signature weaknesses'],
-  graph: ['Suggest realistic multi-stage attack paths', 'Prioritize nodes by blast radius'],
-  recon: ['Generate advanced dork queries for this domain', 'Recommend an enumeration pipeline'],
-  workflow: ['Review this pipeline for missing verification steps', 'Suggest a safer execution order'],
-  nuclei: ['Improve matchers in this Nuclei template', 'Suggest extractors for this response pattern'],
-  sandbox: ['Debug this Python security script', 'Add error handling to this PoC'],
-  auditor: ['Find CWE vulnerabilities in this code', 'Propose a secure diff patch'],
-  remediation: ['Check this patch for completeness', 'Suggest regression tests for this fix'],
-  knowledge_base: ['Explain attack vectors for this weakness', 'List defensive controls for my stack'],
-  threat_studio: ['Draft a Sigma detection rule for web exploit attempts', 'Model STRIDE threats for a payment gateway'],
-};
 
 
 export default function CopilotDrawer({
@@ -319,6 +249,8 @@ export default function CopilotDrawer({
   const [historySearch, setHistorySearch] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [attachModalOpen, setAttachModalOpen] = useState(false);
+  const [btwOpen, setBtwOpen] = useState(false);
+  const [btwPendingQuestion, setBtwPendingQuestion] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [modelDetails, setModelDetails] = useState<{
@@ -498,6 +430,16 @@ export default function CopilotDrawer({
   const handleSendMessage = (textToSend?: string) => {
     const text = (textToSend !== undefined ? textToSend : input).trim();
     if (!text) return;
+    const btw = parseBtwCommand(text);
+    if (btw.isBtw) {
+      setInput('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+      setBtwOpen(true);
+      if (btw.question) setBtwPendingQuestion(btw.question);
+      return;
+    }
     setInput('');
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -993,6 +935,19 @@ export default function CopilotDrawer({
             )}
           </div>
 
+          {btwOpen && (
+            <Suspense fallback={null}>
+              <SideQuestionsPanel
+                chatId={currentChatId || 'draft'}
+                mainMessages={messages}
+                settings={settings}
+                pendingQuestion={btwPendingQuestion}
+                onPendingConsumed={() => setBtwPendingQuestion(null)}
+                onClose={() => setBtwOpen(false)}
+              />
+            </Suspense>
+          )}
+
           <CopilotInputDock
             isMaximized={isMaximized}
             hasMessages={messages.length > 0}
@@ -1027,22 +982,24 @@ export default function CopilotDrawer({
             aria-hidden={activeCopilotTab !== 'arena'}
           >
             <div className={`${styles.subTabContent} ${styles.subTabContentWide}`}>
-              <ModelArena
-                availableModels={availableModels}
-                currentModel={settings.openaiModel || ''}
-                settings={settings}
-                onAdoptResponse={(content, modelName) => {
-                  selectCopilotTab('chat');
-                  setMessages((prev) => [
-                    ...prev,
-                    {
-                      role: 'ai',
-                      content: `*(Adopted from ${modelName} in Model Arena)*\n\n${content}`,
-                      createdAt: Date.now(),
-                    },
-                  ]);
-                }}
-              />
+              <Suspense fallback={null}>
+                <ModelArena
+                  availableModels={availableModels}
+                  currentModel={settings.openaiModel || ''}
+                  settings={settings}
+                  onAdoptResponse={(content, modelName) => {
+                    selectCopilotTab('chat');
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        role: 'ai',
+                        content: `*(Adopted from ${modelName} in Model Arena)*\n\n${content}`,
+                        createdAt: Date.now(),
+                      },
+                    ]);
+                  }}
+                />
+              </Suspense>
             </div>
           </div>
         )}
@@ -1054,11 +1011,13 @@ export default function CopilotDrawer({
             style={{ display: activeCopilotTab === 'vault' ? 'flex' : 'none' }}
             aria-hidden={activeCopilotTab !== 'vault'}
           >
-            <VaultPanel
-              activeWorkbenchName={activeMeta.name}
-              hasCustomSystemPrompt={Boolean(chatSystemPrompt)}
-              messageCount={messages.length}
-            />
+            <Suspense fallback={null}>
+              <VaultPanel
+                activeWorkbenchName={activeMeta.name}
+                hasCustomSystemPrompt={Boolean(chatSystemPrompt)}
+                messageCount={messages.length}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -1069,11 +1028,13 @@ export default function CopilotDrawer({
             style={{ display: activeCopilotTab === 'presets' ? 'flex' : 'none' }}
             aria-hidden={activeCopilotTab !== 'presets'}
           >
-            <PresetsPanel
-              presets={SECURITY_PERSONA_PRESETS}
-              chatSystemPrompt={chatSystemPrompt}
-              onActivatePreset={handleActivatePreset}
-            />
+            <Suspense fallback={null}>
+              <PresetsPanel
+                presets={SECURITY_PERSONA_PRESETS}
+                chatSystemPrompt={chatSystemPrompt}
+                onActivatePreset={handleActivatePreset}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -1084,14 +1045,16 @@ export default function CopilotDrawer({
             style={{ display: activeCopilotTab === 'telemetry' ? 'flex' : 'none' }}
             aria-hidden={activeCopilotTab !== 'telemetry'}
           >
-            <TelemetryPanel
-              settings={settings}
-              modelDetails={modelDetails}
-              estimatedTokens={estimatedTokens}
-              contextLimit={contextLimit}
-              contextPercent={contextPercent}
-              onSettingsChange={onSettingsChange}
-            />
+            <Suspense fallback={null}>
+              <TelemetryPanel
+                settings={settings}
+                modelDetails={modelDetails}
+                estimatedTokens={estimatedTokens}
+                contextLimit={contextLimit}
+                contextPercent={contextPercent}
+                onSettingsChange={onSettingsChange}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -1099,12 +1062,14 @@ export default function CopilotDrawer({
 
       {/* Attach Modal */}
       {attachModalOpen && (
-        <AttachModal
-          onClose={() => setAttachModalOpen(false)}
-          onAttach={(content) => {
-            setInput((prev) => (prev ? `${prev}\n\n${content}` : content));
-          }}
-        />
+        <Suspense fallback={null}>
+          <AttachModal
+            onClose={() => setAttachModalOpen(false)}
+            onAttach={(content) => {
+              setInput((prev) => (prev ? `${prev}\n\n${content}` : content));
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

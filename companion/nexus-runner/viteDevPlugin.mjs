@@ -74,6 +74,11 @@ function isLoopbackOrigin(originHeader) {
   }
 }
 
+function isBrowserExtensionOrigin(originHeader) {
+  if (!originHeader || typeof originHeader !== 'string') return false;
+  return originHeader.startsWith('chrome-extension://') || originHeader.startsWith('moz-extension://');
+}
+
 /**
  * Dev-only Vite plugin that auto-spawns the loopback `companion/nexus-runner` server
  * with an ephemeral per-session Bearer token and pairs local browser sessions
@@ -332,6 +337,193 @@ export function nexusDevCompanionPlugin() {
         } catch {
           res.statusCode = 400;
           res.end(JSON.stringify({ reachable: false, error: 'Invalid probe URL.' }));
+        }
+      });
+
+      /**
+       * Same-origin dev relay: `/__nexus/relay/<base64url-target>/<path>` forwards the
+       * request to the target server-side (no browser CORS) and streams the response
+       * back (SSE included). The target travels in the path, so the app can relay any
+       * remote endpoint automatically without a config file.
+       */
+      server.middlewares.use('/__nexus/relay', async (req, res) => {
+        if (!assertLoopbackDevRequest(req, res)) return;
+
+        // req.url is the remainder after the mount path: "/<base64url-target>/v1/models?x=1"
+        const rawUrl = req.url || '';
+        const match = rawUrl.match(/^\/([^/?#]+)(\/[^#]*)?$/);
+        if (!match) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { message: 'Relay URL must be /__nexus/relay/<base64url-target>/<path>.' } }));
+          return;
+        }
+
+        let upstreamBase = '';
+        try {
+          upstreamBase = Buffer.from(match[1], 'base64url').toString('utf8');
+        } catch {
+          upstreamBase = '';
+        }
+
+        let upstream;
+        try {
+          upstream = new URL(upstreamBase);
+        } catch {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { message: 'Relay target is not a valid http(s) URL.' } }));
+          return;
+        }
+        if (upstream.protocol !== 'http:' && upstream.protocol !== 'https:') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { message: 'Relay target must use http or https.' } }));
+          return;
+        }
+
+        const targetUrl = upstreamBase.replace(/\/+$/, '') + (match[2] || '/');
+
+        // Forward only request headers the upstream needs; let undici manage hop-by-hop
+        // headers, content length, and compression, and never leak local cookies/origin.
+        const droppedHeaders = new Set([
+          'host',
+          'connection',
+          'transfer-encoding',
+          'content-length',
+          'accept-encoding',
+          'origin',
+          'referer',
+          'cookie',
+          'sec-fetch-site',
+          'sec-fetch-mode',
+          'sec-fetch-dest',
+          'sec-fetch-user',
+          'upgrade-insecure-requests',
+        ]);
+        const headers = {};
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value !== undefined && !droppedHeaders.has(key.toLowerCase())) headers[key] = value;
+        }
+
+        const controller = new AbortController();
+        res.on('close', () => {
+          if (!res.writableEnded) controller.abort();
+        });
+
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+
+        try {
+          const upstreamRes = await fetch(targetUrl, {
+            method: req.method,
+            headers,
+            body: hasBody ? req : undefined,
+            duplex: hasBody ? 'half' : undefined,
+            signal: controller.signal,
+          });
+
+          res.statusCode = upstreamRes.status;
+          for (const [key, value] of upstreamRes.headers) {
+            const lower = key.toLowerCase();
+            // undici already decodes compressed bodies; length/hop-by-hop headers must be recomputed.
+            if (
+              ['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive'].includes(lower)
+            ) {
+              continue;
+            }
+            try {
+              res.setHeader(key, value);
+            } catch {
+              // ignore invalid upstream header names/values
+            }
+          }
+
+          if (upstreamRes.body) {
+            for await (const chunk of upstreamRes.body) {
+              if (!res.write(chunk)) {
+                await new Promise((resolve) => res.once('drain', resolve));
+              }
+            }
+          }
+          res.end();
+        } catch (err) {
+          if (res.headersSent) {
+            res.end();
+            return;
+          }
+          const cause = err && typeof err === 'object' && 'cause' in err ? err.cause : err;
+          const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+          const message = controller.signal.aborted
+            ? 'Relay aborted by client.'
+            : `Upstream unreachable${code ? ` (${code})` : ''}: ${err instanceof Error ? err.message : String(err)}`;
+          res.statusCode = 502;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { message } }));
+        }
+      });
+
+      server.middlewares.use('/__nexus/extension-bridge', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+
+        const origin = req.headers.origin;
+        const originAllowed = !origin || isLoopbackOrigin(origin) || isBrowserExtensionOrigin(origin);
+        if (!isLoopbackHost(req.headers.host) || !originAllowed) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Rejected by extension bridge security policy.' }));
+          return;
+        }
+
+        if (origin) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        }
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+
+        try {
+          const creds = await ensureCompanionStarted();
+          const search = (req.url || '').includes('?') ? (req.url || '').slice((req.url || '').indexOf('?')) : '';
+          let rawBody = undefined;
+
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            rawBody = await new Promise((resolve, reject) => {
+              const chunks = [];
+              let bytes = 0;
+              req.on('data', (chunk) => {
+                bytes += chunk.length;
+                if (bytes > 10 * 1024 * 1024) {
+                  req.destroy();
+                  reject(new Error('Extension payload exceeded 10 MiB limit.'));
+                  return;
+                }
+                chunks.push(chunk);
+              });
+              req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+              req.on('error', reject);
+            });
+          }
+
+          const upstream = await fetch(`${creds.baseUrl}/api/extension-bridge${search}`, {
+            method: req.method,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${creds.token}`,
+            },
+            body: rawBody,
+          });
+          const text = await upstream.text();
+          res.statusCode = upstream.status;
+          res.end(text);
+        } catch (err) {
+          res.statusCode = 502;
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: err instanceof Error ? err.message : 'Extension bridge relay failed.',
+            })
+          );
         }
       });
 

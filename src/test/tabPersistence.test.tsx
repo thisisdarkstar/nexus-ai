@@ -136,7 +136,7 @@ describe('Workbench & Copilot persistent tabs', () => {
     expect(httpTextarea.value).toBe('GET /persistent HTTP/1.1\nHost: example.com');
   }, 15000);
 
-  it('keeps Copilot Chat and Arena panes mounted across internal tab switches and maximize toggles', () => {
+  it('keeps Copilot Chat and Arena panes mounted across internal tab switches and maximize toggles', async () => {
     const props = {
       currentChatId: 'chat-1',
       setCurrentChatId: vi.fn(),
@@ -165,7 +165,7 @@ describe('Workbench & Copilot persistent tabs', () => {
     // Switch to Arena tab
     fireEvent.click(screen.getByRole('button', { name: /Arena/i }));
 
-    const arenaPrompt = screen.getByPlaceholderText(/Broadcast a security prompt/i) as HTMLTextAreaElement;
+    const arenaPrompt = (await screen.findByPlaceholderText(/Broadcast a security prompt/i)) as HTMLTextAreaElement;
     fireEvent.change(arenaPrompt, { target: { value: 'Persistent Arena Prompt' } });
     expect(arenaPrompt.value).toBe('Persistent Arena Prompt');
     expect(chatInput.isConnected).toBe(true);

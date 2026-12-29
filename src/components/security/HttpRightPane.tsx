@@ -14,10 +14,18 @@ import {
   ClipboardPaste,
   Server,
   Plus,
+  Users,
+  ArrowLeftRight,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
+import HttpAuthDiffTab from './HttpAuthDiffTab';
+import HttpFuzzMatrixTab from './HttpFuzzMatrixTab';
+import RewriteRulesPanel from './RewriteRulesPanel';
 import type { StorageHttpExchange } from '../../core/storage/schema';
-import type { HttpResponseState } from '../../lib/security/httpHelpers';
+import type { HuntingProfile } from '../../services/bounty/huntingProfileStore';
+import type { RewriteRule } from '../../services/traffic/rewriteRules';
+import type { FuzzResultRow } from '../../lib/security/httpTestingEngines';
+import type { HttpResponseState, ParsedHttpRequest } from '../../lib/security/httpHelpers';
 import styles from './HttpStudio.module.css';
 
 interface SecurityFindingBanner {
@@ -32,8 +40,15 @@ interface DiffLineItem {
 }
 
 interface HttpRightPaneProps {
-  rightTab: 'response' | 'code' | 'security' | 'fuzz' | 'history';
-  setRightTab: (tab: 'response' | 'code' | 'security' | 'fuzz' | 'history') => void;
+  rightTab: 'response' | 'auth_diff' | 'code' | 'security' | 'fuzz' | 'rules' | 'history';
+  setRightTab: (tab: 'response' | 'auth_diff' | 'code' | 'security' | 'fuzz' | 'rules' | 'history') => void;
+  parsed: ParsedHttpRequest;
+  huntingProfile: HuntingProfile;
+  rewriteRules: RewriteRule[];
+  onChangeRewriteRules: (next: RewriteRule[]) => void;
+  mutateApproved: boolean;
+  onSetRawText: (raw: string) => void;
+  onInspectFuzzResult: (row: FuzzResultRow) => void;
   historyEntries: StorageHttpExchange[];
   onImportHarText: (harJson: string) => Promise<{ importedCount: number; error?: string }>;
   onExportHar: () => void;
@@ -72,6 +87,13 @@ interface HttpRightPaneProps {
 export default function HttpRightPane({
   rightTab,
   setRightTab,
+  parsed,
+  huntingProfile,
+  rewriteRules,
+  onChangeRewriteRules,
+  mutateApproved,
+  onSetRawText,
+  onInspectFuzzResult,
   historyEntries,
   onImportHarText,
   onExportHar,
@@ -157,10 +179,22 @@ export default function HttpRightPane({
             <ShieldAlert size={12} /> Security Checks ({securityAnalysis.length})
           </button>
           <button
+            className={`${styles.subTabBtn} ${rightTab === 'auth_diff' ? styles.active : ''}`}
+            onClick={() => setRightTab('auth_diff')}
+          >
+            <Users size={12} /> Auth Diff
+          </button>
+          <button
             className={`${styles.subTabBtn} ${rightTab === 'fuzz' ? styles.active : ''}`}
             onClick={() => setRightTab('fuzz')}
           >
             <Bug size={12} /> Fuzz Matrix
+          </button>
+          <button
+            className={`${styles.subTabBtn} ${rightTab === 'rules' ? styles.active : ''}`}
+            onClick={() => setRightTab('rules')}
+          >
+            <ArrowLeftRight size={12} /> Rules ({rewriteRules.filter((r) => r.enabled).length})
           </button>
         </div>
 
@@ -744,46 +778,28 @@ export default function HttpRightPane({
           </div>
         )}
 
+        {rightTab === 'auth_diff' && (
+          <HttpAuthDiffTab
+            parsed={parsed}
+            huntingProfile={huntingProfile}
+            mutateApproved={mutateApproved}
+          />
+        )}
+
         {rightTab === 'fuzz' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <div className={styles.fuzzCard}>
-              <div className={styles.fuzzHeader}>
-                <span style={{ color: '#f87171' }}>🔴 SQL Injection Payloads</span>
-              </div>
-              {["' OR '1'='1' -- -", "admin' --", "1' UNION SELECT null,version(),user()--"].map((p, i) => (
-                <div key={i} className={styles.fuzzItem}>
-                  <code>{p}</code>
-                  <button className={styles.btn} onClick={() => onCopy(p)}>Copy</button>
-                </div>
-              ))}
-            </div>
+          <HttpFuzzMatrixTab
+            rawText={rawText}
+            huntingProfile={huntingProfile}
+            mutateApproved={mutateApproved}
+            baselineResponse={response}
+            onSetRawText={onSetRawText}
+            onInspectResult={onInspectFuzzResult}
+            onCopy={onCopy}
+          />
+        )}
 
-            <div className={styles.fuzzCard}>
-              <div className={styles.fuzzHeader}>
-                <span style={{ color: '#fbbf24' }}>🟠 SSRF & Cloud Metadata</span>
-              </div>
-              {['http://169.254.169.254/latest/meta-data/', 'http://2852039166/', 'http://0xa9.0xfe.0xa9.0xfe/'].map((p, i) => (
-                <div key={i} className={styles.fuzzItem}>
-                  <code>{p}</code>
-                  <button className={styles.btn} onClick={() => onCopy(p)}>Copy</button>
-                </div>
-              ))}
-            </div>
-
-            <div className={styles.fuzzCard}>
-              <div className={styles.fuzzHeader}>
-                <span style={{ color: '#60a5fa' }}>🟡 Cross-Site Scripting (XSS)</span>
-              </div>
-              {['"><script>alert(origin)</script>', '"><img src=x onerror=alert(1)>', 'java' + 'script:alert(document.cookie)'].map(
-                (p, i) => (
-                  <div key={i} className={styles.fuzzItem}>
-                    <code>{p}</code>
-                    <button className={styles.btn} onClick={() => onCopy(p)}>Copy</button>
-                  </div>
-                )
-              )}
-            </div>
-          </div>
+        {rightTab === 'rules' && (
+          <RewriteRulesPanel rules={rewriteRules} onChange={onChangeRewriteRules} />
         )}
       </div>
     </div>

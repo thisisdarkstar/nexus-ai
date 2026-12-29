@@ -1,8 +1,6 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   X,
-  Download,
-  Upload,
   Monitor,
   Volume2,
   Server,
@@ -15,7 +13,7 @@ import {
 import CustomSelect from './common/CustomSelect';
 import ExecutionPolicySection from './settings/ExecutionPolicySection';
 import CompanionRunnerSection from './settings/CompanionRunnerSection';
-import { db } from '../lib/db';
+import DataPersistenceSection from './settings/DataPersistenceSection';
 import { clearApiKeys } from '../lib/apiKeyStore';
 import { probeOpenAIEndpoint } from '../lib/providers/OpenAIProvider';
 import { DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_ENDPOINTS } from '../lib/constants';
@@ -79,19 +77,23 @@ const PRESET_SELECT_OPTIONS = [
 
 interface SettingsModalProps {
   settings: Settings;
+  currentProjectId?: string;
   onSave: (newSettings: Partial<Settings>) => void;
   onClose: () => void;
   onClearChats: () => void;
   reloadChats?: () => void;
+  onEngagementsRestored?: (primaryProjectId?: string) => void | Promise<void>;
   availableVoices?: SpeechSynthesisVoice[];
 }
 
 export default function SettingsModal({
   settings,
+  currentProjectId = 'default',
   onSave,
   onClose,
   onClearChats,
   reloadChats,
+  onEngagementsRestored,
   availableVoices = [],
 }: SettingsModalProps) {
   const { toast } = useToast();
@@ -143,8 +145,6 @@ export default function SettingsModal({
     >
   >({});
   const [presetToAdd, setPresetToAdd] = useState<string>('ollama');
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return executionPolicyGuard.subscribeAudit(() => setAuditLogs(executionPolicyGuard.getAuditLogs()));
@@ -255,7 +255,7 @@ export default function SettingsModal({
   const handleClearKeys = () => {
     clearApiKeys();
     setEndpoints((prev) => prev.map((ep) => ({ ...ep, apiKey: '' })));
-    toast('info', 'Saved API keys cleared for this session');
+    toast('info', 'Saved API keys cleared from this device');
   };
 
   const handleAddEndpoint = () => {
@@ -332,35 +332,6 @@ export default function SettingsModal({
     });
     toast('success', 'AI & System settings applied successfully');
     onClose();
-  };
-
-  const handleExport = async () => {
-    const data = await db.exportAll();
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'nexus_backup.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 100);
-  };
-
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      try {
-        await db.importData(event.target?.result as string);
-        toast('success', 'Import successful!');
-        if (reloadChats) reloadChats();
-      } catch (err) {
-        toast('error', 'Import failed: ' + (err instanceof Error ? err.message : String(err)));
-      }
-    };
-    reader.readAsText(file);
   };
 
   const modelSelectOptions = useMemo(() => {
@@ -563,13 +534,14 @@ export default function SettingsModal({
                   type="button"
                   className={styles.wipeBtn}
                   onClick={handleClearKeys}
-                  title="Clear API keys kept for this browser session"
+                  title="Clear API keys saved on this device"
                 >
                   <Trash2 size={13} /> Clear keys
                 </button>
               </div>
               <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
-                API keys are kept for this browser session only and are never written to disk or backups.
+                API keys are remembered on this device (stored locally, never included in exports or
+                backups). Use &ldquo;Clear keys&rdquo; to forget them.
               </div>
 
               {/* Default Model Selector */}
@@ -688,27 +660,12 @@ export default function SettingsModal({
 
           <CompanionRunnerSection />
 
-          <div className={styles.section}>
-            <h3 className={styles.sectionTitle}>Data Management</h3>
-            <div className={styles.dataActions}>
-              <button onClick={handleExport} className={styles.dataBtn}>
-                <Download size={16} /> Export Data
-              </button>
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleImport}
-                accept=".json"
-                style={{ display: 'none' }}
-              />
-              <button onClick={() => fileInputRef.current?.click()} className={styles.dataBtn}>
-                <Upload size={16} /> Import Data
-              </button>
-            </div>
-            <button onClick={onClearChats} className={styles.wipeBtn}>
-              Wipe All Conversations
-            </button>
-          </div>
+          <DataPersistenceSection
+            currentProjectId={currentProjectId}
+            onClearChats={onClearChats}
+            reloadChats={reloadChats}
+            onEngagementsRestored={onEngagementsRestored}
+          />
         </div>
 
         <div className={styles.footer}>

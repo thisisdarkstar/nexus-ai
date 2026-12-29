@@ -201,44 +201,139 @@ export function sanitizeCliDomain(domain: string): string {
   return host || 'target.example';
 }
 
+/**
+ * Recon tools must never hold a pipeline open indefinitely. Each invocation
+ * gets a hard GNU timeout (with a KILL fallback), plus tool-native request,
+ * rate and duration limits. A timed-out/failed source emits a `[warn]` line
+ * and the pipeline continues with whatever partial output was written.
+ */
+function partialResultWarning(label: string, limit: string): string {
+  return [
+    'rc=$?',
+    'if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]',
+    'then',
+    `  echo "[warn] ${label} hit the ${limit} limit - keeping partial results" >&2`,
+    'elif [ "$rc" -ne 0 ]',
+    'then',
+    `  echo "[error] ${label} exited with code $rc" >&2`,
+    '  nexus_rc=$rc',
+    'fi',
+  ].join('\n');
+}
+
+function requireInput(file: string, previousStep: string): string {
+  return [
+    `if [ ! -s ${file} ]`,
+    'then',
+    `  echo "[error] ${file} not found or empty - run ${previousStep} first" >&2`,
+    '  exit 1',
+    'fi',
+  ].join('\n');
+}
+
 export function buildReconPipelines(rawDomain: string): ReconPipelineStep[] {
   const cleanDomain = sanitizeCliDomain(rawDomain);
+  const subfinderTmp = `/tmp/nexus-subfinder-${cleanDomain}.txt`;
+  const assetfinderTmp = `/tmp/nexus-assetfinder-${cleanDomain}.txt`;
   return [
     {
       id: 'subdomain_passive',
       name: '1. Fast Passive Subdomain Enumeration',
       tool: 'Subfinder + Assetfinder',
-      command: `subfinder -d ${cleanDomain} -all -silent | assetfinder --subs-only | sort -u > subdomains_${cleanDomain}.txt`,
+      command: [
+        'nexus_rc=0',
+        'echo "[1/3] subfinder passive enumeration (max 5m)"',
+        `timeout -k 10 300 subfinder -d ${cleanDomain} -all -timeout 15 -max-time 4 -rl 30 -silent > ${subfinderTmp}`,
+        partialResultWarning('subfinder', '5m'),
+        'echo "[2/3] assetfinder passive enumeration (max 3m)"',
+        `timeout -k 10 180 assetfinder --subs-only ${cleanDomain} > ${assetfinderTmp}`,
+        partialResultWarning('assetfinder', '3m'),
+        'echo "[3/3] merging subdomains"',
+        `cat ${subfinderTmp} ${assetfinderTmp} 2>/dev/null | sort -u > subdomains_${cleanDomain}.txt`,
+        `printf 'subdomains: '`,
+        `wc -l < subdomains_${cleanDomain}.txt`,
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
     {
       id: 'host_probe',
       name: '2. Live HTTP Probing & Tech Stack Fingerprinting',
       tool: 'Httpx',
-      command: `cat subdomains_${cleanDomain}.txt | httpx -title -tech-detect -status-code -follow-redirects -json -o httpx_${cleanDomain}.json`,
+      command: [
+        'nexus_rc=0',
+        requireInput(`subdomains_${cleanDomain}.txt`, 'Step 1'),
+        'echo "[1/2] httpx probing (max 10m)"',
+        `timeout -k 10 600 httpx -l subdomains_${cleanDomain}.txt -title -tech-detect -status-code -follow-redirects -json -o httpx_${cleanDomain}.json -silent -stats -si 15 -timeout 10 -retries 1 -threads 50 -rl 100`,
+        partialResultWarning('httpx', '10m'),
+        'echo "[2/2] extracting live URLs"',
+        `jq -Rr 'fromjson? | .url // empty' httpx_${cleanDomain}.json 2>/dev/null | sort -u > live_${cleanDomain}.txt`,
+        `printf 'live hosts: '`,
+        `wc -l < live_${cleanDomain}.txt`,
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
     {
       id: 'crawl_endpoints',
       name: '3. Web Endpoint & Archive URL Extraction',
       tool: 'Katana + GAU',
-      command: `katana -u live_${cleanDomain}.txt -jc -d 3 -silent | gau --subs | sort -u > endpoints_${cleanDomain}.txt`,
+      command: [
+        'nexus_rc=0',
+        requireInput(`live_${cleanDomain}.txt`, 'Step 2'),
+        'echo "[1/3] katana crawl (max 8m)"',
+        `timeout -k 10 480 katana -list live_${cleanDomain}.txt -jc -d 3 -ct 5m -c 20 -rl 100 -timeout 10 -retry 1 -silent > katana_${cleanDomain}.txt`,
+        partialResultWarning('katana', '8m'),
+        'echo "[2/3] gau archive lookup (max 6m)"',
+        `timeout -k 10 360 gau --subs --timeout 20 --retries 1 --threads 5 < live_${cleanDomain}.txt > gau_${cleanDomain}.txt`,
+        partialResultWarning('gau', '6m'),
+        'echo "[3/3] merging endpoints"',
+        `cat katana_${cleanDomain}.txt gau_${cleanDomain}.txt 2>/dev/null | sort -u > endpoints_${cleanDomain}.txt`,
+        `printf 'endpoints: '`,
+        `wc -l < endpoints_${cleanDomain}.txt`,
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
     {
       id: 'nuclei_scan',
       name: '4. Targeted Nuclei Vulnerability Scan',
       tool: 'Nuclei v3',
-      command: `nuclei -l live_${cleanDomain}.txt -t cves/,vulnerabilities/,exposures/ -severity critical,high,medium -stats -json -o nuclei_${cleanDomain}.json`,
+      command: [
+        'nexus_rc=0',
+        requireInput(`live_${cleanDomain}.txt`, 'Step 2'),
+        'echo "[1/1] nuclei targeted scan (max 15m)"',
+        `timeout -k 10 900 nuclei -ud /opt/nuclei-templates -duc -l live_${cleanDomain}.txt -t /opt/nuclei-templates/http/cves/,/opt/nuclei-templates/http/vulnerabilities/,/opt/nuclei-templates/http/exposures/ -severity critical,high,medium -stats -si 15 -jsonl -o nuclei_${cleanDomain}.jsonl -timeout 10 -retries 1 -c 25 -rl 100 -mhe 30`,
+        partialResultWarning('nuclei', '15m'),
+        `if [ -f nuclei_${cleanDomain}.jsonl ]`,
+        'then',
+        `  printf 'findings: '`,
+        `  wc -l < nuclei_${cleanDomain}.jsonl`,
+        'fi',
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
     {
       id: 'dir_fuzzing',
       name: '5. Fast Directory & File Discovery',
       tool: 'FFUF',
-      command: `ffuf -w /usr/share/wordlists/dirb/common.txt -u https://${cleanDomain}/FUZZ -mc 200,301,302,403 -c -v`,
+      command: [
+        'nexus_rc=0',
+        'echo "[1/1] ffuf directory discovery (max 10m)"',
+        `timeout -k 10 600 ffuf -w /usr/share/dirb/wordlists/common.txt -u https://${cleanDomain}/FUZZ -mc 200,301,302,403 -c -v -timeout 10 -rate 50 -t 20 -maxtime 540`,
+        partialResultWarning('ffuf', '10m'),
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
     {
       id: 'js_secrets',
       name: '6. JavaScript Sensitive Data & Token Extraction',
       tool: 'Grep + Nuclei',
-      command: `cat endpoints_${cleanDomain}.txt | grep -E '\\.js(\\?.*)?$' | nuclei -t exposures/tokens/ -silent`,
+      command: [
+        'nexus_rc=0',
+        requireInput(`endpoints_${cleanDomain}.txt`, 'Step 3'),
+        'echo "[1/1] nuclei JavaScript secret scan (max 10m)"',
+        `grep -E '\\.js(\\?.*)?$' endpoints_${cleanDomain}.txt | timeout -k 10 600 nuclei -ud /opt/nuclei-templates -duc -t /opt/nuclei-templates/http/exposures/tokens/ -silent -timeout 10 -retries 1 -c 25 -rl 100`,
+        partialResultWarning('nuclei JavaScript scan', '10m'),
+        'exit "$nexus_rc"',
+      ].join('\n'),
     },
   ];
 }

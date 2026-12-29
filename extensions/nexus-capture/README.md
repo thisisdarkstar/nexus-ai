@@ -5,13 +5,17 @@ Optional Manifest V3 extension that lets an operator record authenticated browse
 ## Install Unpacked
 
 ### Chrome / Edge / Brave
-1. Open `chrome://extensions` (or `edge://extensions`).
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select `extensions/nexus-capture/`.
+1. Build Chrome & Firefox targets:
+   ```bash
+   node extensions/nexus-capture/build.mjs
+   ```
+2. Open `chrome://extensions` (or `edge://extensions`).
+3. Enable **Developer mode**.
+4. Click **Load unpacked** and select `extensions/nexus-capture/dist/chrome/`.
 
-### Firefox (`>= 121`)
+### Firefox (`>= 140`)
 1. Open `about:debugging#/runtime/this-firefox`.
-2. Click **Load Temporary Add-on...** and select `extensions/nexus-capture/manifest.json`.
+2. Click **Load Temporary Add-on...** and select `extensions/nexus-capture/manifest.json` (or `extensions/nexus-capture/dist/firefox/manifest.json` — never `dist/chrome/manifest.json`).
    *(In Firefox, if prompted on first run after install, grant extension host permissions for target sites or click **Always Allow on This Site** via the puzzle/extensions toolbar icon.)*
 
 ## Usage & Privacy

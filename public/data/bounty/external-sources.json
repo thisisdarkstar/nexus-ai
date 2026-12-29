@@ -1,0 +1,626 @@
+{
+  "name": "External Payload Sources",
+  "version": "1.1.0",
+  "lastChecked": "2026-12-23",
+  "note": "Curated third-party payload, wordlist, and cheat sheet repositories. Metadata is refreshed by the scheduled GitHub Action; links point to the upstream projects.",
+  "sources": [
+    {
+      "id": "seclists",
+      "name": "SecLists",
+      "repo": "danielmiessler/SecLists",
+      "url": "https://github.com/danielmiessler/SecLists",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/",
+      "category": "wordlists",
+      "description": "The security tester's companion: curated usernames, passwords, URLs, fuzzing payloads, sensitive data patterns, web shells, and more.",
+      "tags": ["wordlists", "fuzzing", "content-discovery", "dns", "passwords", "lfi"],
+      "stars": 75500,
+      "updated": "2026-12-23",
+      "featured": true,
+      "links": [
+        {
+          "label": "Web content - common.txt",
+          "path": "Discovery/Web-Content/common.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt"
+        },
+        {
+          "label": "Web content - raft-small-words.txt",
+          "path": "Discovery/Web-Content/raft-small-words.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-words.txt"
+        },
+        {
+          "label": "Web content - raft-medium-words.txt",
+          "path": "Discovery/Web-Content/raft-medium-words.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-words.txt"
+        },
+        {
+          "label": "Web content - raft-large-words.txt",
+          "path": "Discovery/Web-Content/raft-large-words.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-large-words.txt"
+        },
+        {
+          "label": "Directories - raft-small-directories.txt",
+          "path": "Discovery/Web-Content/raft-small-directories.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-directories.txt"
+        },
+        {
+          "label": "Directories - raft-medium-directories.txt",
+          "path": "Discovery/Web-Content/raft-medium-directories.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-directories.txt"
+        },
+        {
+          "label": "Directory list 2.3 medium (DirBuster)",
+          "path": "Discovery/Web-Content/DirBuster-2007_directory-list-2.3-medium.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/DirBuster-2007_directory-list-2.3-medium.txt"
+        },
+        {
+          "label": "API endpoints",
+          "path": "Discovery/Web-Content/api/api-endpoints.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/api/api-endpoints.txt"
+        },
+        {
+          "label": "API endpoints seen in the wild",
+          "path": "Discovery/Web-Content/api/api-seen-in-wild.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/api/api-seen-in-wild.txt"
+        },
+        {
+          "label": "Common DB backups",
+          "path": "Discovery/Web-Content/Common-DB-Backups.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/Common-DB-Backups.txt"
+        },
+        {
+          "label": "Login endpoints fuzz list",
+          "path": "Discovery/Web-Content/Logins.fuzz.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/Logins.fuzz.txt"
+        },
+        {
+          "label": "LFI - Jhaddix",
+          "path": "Fuzzing/LFI/LFI-Jhaddix.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/LFI/LFI-Jhaddix.txt"
+        },
+        {
+          "label": "LFI - LFISuite path test huge",
+          "path": "Fuzzing/LFI/LFI-LFISuite-pathtotest-huge.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/LFI/LFI-LFISuite-pathtotest-huge.txt"
+        },
+        {
+          "label": "DNS subdomains - top 1M (5000)",
+          "path": "Discovery/DNS/subdomains-top1million-5000.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-5000.txt"
+        },
+        {
+          "label": "DNS subdomains - top 1M (20000)",
+          "path": "Discovery/DNS/subdomains-top1million-20000.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-20000.txt"
+        },
+        {
+          "label": "DNS - Jhaddix",
+          "path": "Discovery/DNS/dns-Jhaddix.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/dns-Jhaddix.txt"
+        },
+        {
+          "label": "Usernames - shortlist",
+          "path": "Usernames/top-usernames-shortlist.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Usernames/top-usernames-shortlist.txt"
+        },
+        {
+          "label": "Passwords - common SSH top 20",
+          "path": "Passwords/Common-Credentials/top-20-common-SSH-passwords.txt",
+          "raw": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/top-20-common-SSH-passwords.txt"
+        }
+      ]
+    },
+    {
+      "id": "payloads-all-the-things",
+      "name": "Payloads All The Things",
+      "repo": "swisskyrepo/PayloadsAllTheThings",
+      "url": "https://github.com/swisskyrepo/PayloadsAllTheThings",
+      "siteUrl": "https://swisskyrepo.github.io/PayloadsAllTheThings/",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/",
+      "category": "payloads",
+      "description": "The definitive community-driven encyclopedia of web security payloads, bypasses, and exploitation methodologies.",
+      "tags": ["payloads", "web", "cheatsheets", "xss", "sqli", "ssrf", "ssti", "xxe", "lfi"],
+      "stars": 83817,
+      "updated": "2026-12-23",
+      "featured": true,
+      "links": [
+        {
+          "label": "SQL Injection",
+          "path": "SQL Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/SQL%20Injection/README.md"
+        },
+        {
+          "label": "XSS Injection",
+          "path": "XSS Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/XSS%20Injection/README.md"
+        },
+        {
+          "label": "Command Injection",
+          "path": "Command Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Command%20Injection/README.md"
+        },
+        {
+          "label": "File Inclusion",
+          "path": "File Inclusion/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/File%20Inclusion/README.md"
+        },
+        {
+          "label": "Directory Traversal",
+          "path": "Directory Traversal/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Directory%20Traversal/README.md"
+        },
+        {
+          "label": "Server Side Request Forgery",
+          "path": "Server Side Request Forgery/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Server%20Side%20Request%20Forgery/README.md"
+        },
+        {
+          "label": "Server Side Template Injection",
+          "path": "Server Side Template Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Server%20Side%20Template%20Injection/README.md"
+        },
+        {
+          "label": "XXE Injection",
+          "path": "XXE Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/XXE%20Injection/README.md"
+        },
+        {
+          "label": "GraphQL Injection",
+          "path": "GraphQL Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/GraphQL%20Injection/README.md"
+        },
+        {
+          "label": "Open Redirect",
+          "path": "Open Redirect/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Open%20Redirect/README.md"
+        },
+        {
+          "label": "CORS Misconfiguration",
+          "path": "CORS Misconfiguration/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/CORS%20Misconfiguration/README.md"
+        },
+        {
+          "label": "CRLF Injection",
+          "path": "CRLF Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/CRLF%20Injection/README.md"
+        },
+        {
+          "label": "NoSQL Injection",
+          "path": "NoSQL Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/NoSQL%20Injection/README.md"
+        },
+        {
+          "label": "LDAP Injection",
+          "path": "LDAP Injection/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/LDAP%20Injection/README.md"
+        },
+        {
+          "label": "API Key Leaks",
+          "path": "API Key Leaks/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/API%20Key%20Leaks/README.md"
+        },
+        {
+          "label": "Insecure Deserialization",
+          "path": "Insecure Deserialization/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Insecure%20Deserialization/README.md"
+        },
+        {
+          "label": "Prototype Pollution",
+          "path": "Prototype Pollution/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Prototype%20Pollution/README.md"
+        },
+        {
+          "label": "Account Takeover",
+          "path": "Account Takeover/README.md",
+          "raw": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/Account%20Takeover/README.md"
+        }
+      ]
+    },
+    {
+      "id": "payload-box-sql",
+      "name": "PayloadBox - SQL Injection Payload List",
+      "repo": "payload-box/sql-injection-payload-list",
+      "url": "https://github.com/payload-box/sql-injection-payload-list",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/",
+      "category": "payloads",
+      "description": "SQL injection payload lists grouped by database engine and an all-in-one Burp Intruder wordlist.",
+      "tags": ["sqli", "mysql", "postgresql", "mssql", "oracle", "sqlite", "burp"],
+      "stars": 186,
+      "updated": "2026-12-23",
+      "links": [
+        {
+          "label": "All-in-one Burp Intruder list",
+          "path": "burp-intruder-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/burp-intruder-payloads.txt"
+        },
+        {
+          "label": "MySQL payloads",
+          "path": "mysql-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/mysql-payloads.txt"
+        },
+        {
+          "label": "PostgreSQL payloads",
+          "path": "postgresql-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/postgresql-payloads.txt"
+        },
+        {
+          "label": "MSSQL payloads",
+          "path": "mssql-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/mssql-payloads.txt"
+        },
+        {
+          "label": "SQLite payloads",
+          "path": "sqlite-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/sqlite-payloads.txt"
+        },
+        {
+          "label": "Oracle payloads",
+          "path": "oracle-payloads.txt",
+          "raw": "https://raw.githubusercontent.com/payload-box/sql-injection-payload-list/main/oracle-payloads.txt"
+        }
+      ]
+    },
+    {
+      "id": "offensive-payloads",
+      "name": "InfoSecWarrior Offensive Payloads",
+      "repo": "InfoSecWarrior/Offensive-Payloads",
+      "url": "https://github.com/InfoSecWarrior/Offensive-Payloads",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/",
+      "category": "payloads",
+      "description": "Plain-text payload lists and wordlists for XSS, SQLi, SSRF, command injection, LFI, HTML injection, and file extensions.",
+      "tags": ["payloads", "xss", "sqli", "ssrf", "command-injection", "lfi"],
+      "stars": 469,
+      "updated": "2026-12-23",
+      "links": [
+        {
+          "label": "Cross-Site Scripting (XSS)",
+          "path": "Cross-Site-Scripting-XSS-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Cross-Site-Scripting-XSS-Payloads.txt"
+        },
+        {
+          "label": "SQL Injection",
+          "path": "SQL-Injection-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/SQL-Injection-Payloads.txt"
+        },
+        {
+          "label": "SQL Injection Auth Bypass",
+          "path": "SQL-Injection-Auth-Bypass-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/SQL-Injection-Auth-Bypass-Payloads.txt"
+        },
+        {
+          "label": "Server Side Request Forgery (SSRF)",
+          "path": "Server-Side-Request-Forgery-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Server-Side-Request-Forgery-Payloads.txt"
+        },
+        {
+          "label": "OS Command Injection (Unix)",
+          "path": "OS-Command-Injection-Unix-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/OS-Command-Injection-Unix-Payloads.txt"
+        },
+        {
+          "label": "OS Command Injection (Windows)",
+          "path": "OS-Command-Injection-Windows-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/OS-Command-Injection-Windows-Payloads.txt"
+        },
+        {
+          "label": "Directory Traversal",
+          "path": "Directory-Traversal-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Directory-Traversal-Payloads.txt"
+        },
+        {
+          "label": "HTML Injection",
+          "path": "Html-Injection-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Html-Injection-Payloads.txt"
+        },
+        {
+          "label": "HTML Injection File Read",
+          "path": "Html-Injection-Read-File-Payloads.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Html-Injection-Read-File-Payloads.txt"
+        },
+        {
+          "label": "PHP Code Injection",
+          "path": "PHP-Code-injection.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/PHP-Code-injection.txt"
+        },
+        {
+          "label": "Linux sensitive files",
+          "path": "Linux-Sensitive-Files.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Linux-Sensitive-Files.txt"
+        },
+        {
+          "label": "Windows sensitive files",
+          "path": "Windows-Sensitive-Files.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Windows-Sensitive-Files.txt"
+        },
+        {
+          "label": "File extensions wordlist",
+          "path": "File-Extensions-Wordlist.txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/File-Extensions-Wordlist.txt"
+        },
+        {
+          "label": "Media types (MIME)",
+          "path": "Media-Type-(MIME).txt",
+          "raw": "https://raw.githubusercontent.com/InfoSecWarrior/Offensive-Payloads/main/Media-Type-(MIME).txt"
+        }
+      ]
+    },
+    {
+      "id": "fuzzdb",
+      "name": "fuzzdb",
+      "repo": "fuzzdb-project/fuzzdb",
+      "url": "https://github.com/fuzzdb-project/fuzzdb",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/fuzzdb-project/fuzzdb/master/",
+      "category": "wordlists",
+      "description": "Dictionary of attack patterns and primitives for black-box application fault injection and resource discovery.",
+      "tags": ["fuzzing", "attack-patterns", "wordlists", "payloads"],
+      "stars": 9034,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "payload-box-xss",
+      "name": "PayloadBox - XSS Payload List",
+      "repo": "payload-box/xss-payload-list",
+      "url": "https://github.com/payload-box/xss-payload-list",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/payload-box/xss-payload-list/main/",
+      "category": "payloads",
+      "description": "XSS payload collection organized by basic, bypass, polyglot, blind, CSP bypass, WAF bypass, and framework-specific payloads.",
+      "tags": ["xss", "waf-bypass", "polyglots", "csp-bypass"],
+      "stars": 246,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "payload-box-command",
+      "name": "PayloadBox - Command Injection Payload List",
+      "repo": "payload-box/command-injection-payload-list",
+      "url": "https://github.com/payload-box/command-injection-payload-list",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/payload-box/command-injection-payload-list/main/",
+      "category": "payloads",
+      "description": "Command injection payloads organized by technique, operating system, and filter-bypass scenario.",
+      "tags": ["command-injection", "rce", "waf-bypass"],
+      "stars": 135,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "payload-box-waf",
+      "name": "PayloadBox - WAF Bypass Payload List",
+      "repo": "payload-box/waf-bypass-payload-list",
+      "url": "https://github.com/payload-box/waf-bypass-payload-list",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/payload-box/waf-bypass-payload-list/main/",
+      "category": "payloads",
+      "description": "WAF bypass payload lists and obfuscation techniques for common filters and web application firewalls.",
+      "tags": ["waf-bypass", "payloads", "obfuscation"],
+      "stars": 21,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "intruderpayloads",
+      "name": "1N3 IntruderPayloads",
+      "repo": "1N3/IntruderPayloads",
+      "url": "https://github.com/1N3/IntruderPayloads",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/1N3/IntruderPayloads/master/",
+      "category": "payloads",
+      "description": "Burp Suite Intruder payloads, BurpBounty payloads, fuzz lists, malicious file uploads, and web pentesting checklists.",
+      "tags": ["burp", "intruder", "fuzzing", "web"],
+      "stars": 4006,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "bo0om-fuzz",
+      "name": "Bo0oM fuzz.txt",
+      "repo": "Bo0oM/fuzz.txt",
+      "url": "https://github.com/Bo0oM/fuzz.txt",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/Bo0oM/fuzz.txt/master/",
+      "category": "wordlists",
+      "description": "Potentially dangerous files and paths wordlist for content discovery.",
+      "tags": ["content-discovery", "fuzzing", "wordlists"],
+      "stars": 3413,
+      "updated": "2026-12-23",
+      "links": [
+        {
+          "label": "fuzz.txt",
+          "path": "fuzz.txt",
+          "raw": "https://raw.githubusercontent.com/Bo0oM/fuzz.txt/master/fuzz.txt"
+        }
+      ]
+    },
+    {
+      "id": "fuzzdicts",
+      "name": "TheKingOfDuck fuzzDicts",
+      "repo": "TheKingOfDuck/fuzzDicts",
+      "url": "https://github.com/TheKingOfDuck/fuzzDicts",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/TheKingOfDuck/fuzzDicts/master/",
+      "category": "wordlists",
+      "description": "Large collection of web fuzzing dictionaries covering directories, parameters, APIs, and application-specific paths.",
+      "tags": ["fuzzing", "wordlists", "content-discovery", "parameters"],
+      "stars": 8449,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "hackvault",
+      "name": "0xsobky HackVault",
+      "repo": "0xsobky/HackVault",
+      "url": "https://github.com/0xsobky/HackVault",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/0xsobky/HackVault/master/",
+      "category": "payloads",
+      "description": "Container repository of public web hacks and payload collections.",
+      "tags": ["payloads", "web", "hacking"],
+      "stars": 2035,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "assetnote-wordlists",
+      "name": "Assetnote Wordlists",
+      "repo": "assetnote/wordlists",
+      "url": "https://github.com/assetnote/wordlists",
+      "siteUrl": "https://wordlists.assetnote.io/",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/assetnote/wordlists/master/",
+      "category": "wordlists",
+      "description": "Automated and manual wordlists generated from real-world internet scan data for content discovery and subdomains.",
+      "tags": ["wordlists", "content-discovery", "subdomains", "recon"],
+      "stars": 1761,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "keyhacks",
+      "name": "KeyHacks",
+      "repo": "streaak/keyhacks",
+      "url": "https://github.com/streaak/keyhacks",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/streaak/keyhacks/master/",
+      "category": "recon",
+      "description": "Quick ways to validate leaked API keys and tokens found during bug bounty recon.",
+      "tags": ["api-keys", "recon", "validation", "tokens"],
+      "stars": 6405,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "hacktricks",
+      "name": "HackTricks",
+      "repo": "HackTricks-wiki/hacktricks",
+      "url": "https://github.com/HackTricks-wiki/hacktricks",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/HackTricks-wiki/hacktricks/master/",
+      "category": "cheatsheets",
+      "description": "Community pentest wiki covering web, cloud, CI/CD, AI, and platform-specific exploitation, bypass, and privilege escalation techniques.",
+      "tags": ["cheatsheets", "web", "cloud", "bypass", "methodology"],
+      "stars": 13015,
+      "updated": "2026-12-23",
+      "featured": true,
+      "links": []
+    },
+    {
+      "id": "nuclei-templates",
+      "name": "ProjectDiscovery Nuclei Templates",
+      "repo": "projectdiscovery/nuclei-templates",
+      "url": "https://github.com/projectdiscovery/nuclei-templates",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/",
+      "category": "templates",
+      "description": "Community-curated YAML templates for Nuclei: CVEs, exposures, misconfigurations, default logins, DAST fuzzing, and cloud checks.",
+      "tags": ["nuclei", "templates", "cve", "scanner", "dast"],
+      "stars": 13605,
+      "updated": "2026-12-23",
+      "featured": true,
+      "links": []
+    },
+    {
+      "id": "owasp-wstg",
+      "name": "OWASP Web Security Testing Guide",
+      "repo": "OWASP/wstg",
+      "url": "https://github.com/OWASP/wstg",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/OWASP/wstg/master/",
+      "category": "methodology",
+      "description": "Comprehensive open-source guide to testing web applications and web services, with WSTG checklists and test cases.",
+      "tags": ["methodology", "owasp", "testing", "checklist"],
+      "stars": 10731,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "owasp-cheatsheets",
+      "name": "OWASP Cheat Sheet Series",
+      "repo": "OWASP/CheatSheetSeries",
+      "url": "https://github.com/OWASP/CheatSheetSeries",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/OWASP/CheatSheetSeries/master/",
+      "category": "cheatsheets",
+      "description": "Concise, high-value application security guidance covering prevention, remediation, and secure implementation patterns.",
+      "tags": ["cheatsheets", "defense", "remediation", "owasp"],
+      "stars": 34612,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "all-about-bug-bounty",
+      "name": "AllAboutBugBounty",
+      "repo": "daffainfo/AllAboutBugBounty",
+      "url": "https://github.com/daffainfo/AllAboutBugBounty",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/daffainfo/AllAboutBugBounty/master/",
+      "category": "payloads",
+      "description": "Practical bug bounty notes covering bypasses, payloads, and technique references organized by vulnerability type.",
+      "tags": ["payloads", "bypass", "bug-bounty", "notes"],
+      "stars": 7143,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "edoverflow-cheatsheet",
+      "name": "EdOverflow Bug Bounty Cheatsheet",
+      "repo": "EdOverflow/bugbounty-cheatsheet",
+      "url": "https://github.com/EdOverflow/bugbounty-cheatsheet",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/EdOverflow/bugbounty-cheatsheet/master/",
+      "category": "payloads",
+      "description": "Compact collection of interesting payloads, tips, and tricks for bug bounty hunters.",
+      "tags": ["payloads", "tips", "bypass", "bug-bounty"],
+      "stars": 6609,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "onelistforall",
+      "name": "OneListForAll",
+      "repo": "six2dez/OneListForAll",
+      "url": "https://github.com/six2dez/OneListForAll",
+      "branch": "main",
+      "rawBase": "https://raw.githubusercontent.com/six2dez/OneListForAll/main/",
+      "category": "wordlists",
+      "description": "Large rockyou-style collection of category-specific wordlists for web content discovery and fuzzing.",
+      "tags": ["wordlists", "fuzzing", "content-discovery"],
+      "stars": 3317,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "nahamsec-resources",
+      "name": "NahamSec Bug Bounty Resources",
+      "repo": "nahamsec/Resources-for-Beginner-Bug-Bounty-Hunters",
+      "url": "https://github.com/nahamsec/Resources-for-Beginner-Bug-Bounty-Hunters",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/nahamsec/Resources-for-Beginner-Bug-Bounty-Hunters/master/",
+      "category": "learning",
+      "description": "Curated reading, videos, tools, and practice resources for people getting started in bug bounty hunting.",
+      "tags": ["learning", "resources", "bug-bounty", "practice"],
+      "stars": 12408,
+      "updated": "2026-12-23",
+      "links": []
+    },
+    {
+      "id": "hacker101",
+      "name": "Hacker101",
+      "repo": "Hacker0x01/hacker101",
+      "url": "https://github.com/Hacker0x01/hacker101",
+      "branch": "master",
+      "rawBase": "https://raw.githubusercontent.com/Hacker0x01/hacker101/master/",
+      "category": "learning",
+      "description": "Source and curriculum for Hacker101, a free web and mobile security class with video lessons and CTF challenges.",
+      "tags": ["learning", "ctf", "training", "web", "mobile"],
+      "stars": 14681,
+      "updated": "2026-12-23",
+      "links": []
+    }
+  ]
+}

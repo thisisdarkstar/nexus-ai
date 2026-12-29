@@ -878,6 +878,26 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
+export function createEmptyVaptReport(): VAPTReport {
+  const now = Date.now();
+  return {
+    id: `vapt-${now}`,
+    title: 'Untitled Security Assessment Report',
+    clientName: '',
+    targetScope: '',
+    assessmentType: 'web',
+    leadTester: '',
+    startDate: '',
+    endDate: '',
+    executiveSummary: '',
+    methodology: '',
+    status: 'draft',
+    createdAt: now,
+    updatedAt: now,
+    findings: [],
+  };
+}
+
 export const SAMPLE_VAPT_REPORT: VAPTReport = {
   id: 'vapt-sample-01',
   title: 'Web Application Security Assessment & VAPT Report',

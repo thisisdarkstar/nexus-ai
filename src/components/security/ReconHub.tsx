@@ -1,6 +1,8 @@
-import { projectLocalStorage } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
+import { storageManager } from '../../core/storage/StorageManager';
 import { eventBus } from '../../core/bus/EventBus';
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useDebouncedProjectStorage } from '../../hooks/useDebouncedSync';
+import React, { Suspense, lazy, useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Globe,
@@ -22,17 +24,30 @@ import {
   BookOpen,
   ChevronRight,
   ChevronDown,
+  ShieldCheck,
 } from 'lucide-react';
 import CustomSelect from '../common/CustomSelect';
 import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import { sanitizeHttpUrl } from '../../lib/security/urlSanitizer';
 import { ingestionService } from '../../services/IngestionService';
+import { useReconPipelineRunner } from '../../lib/sandbox/SandboxExecutionContext';
+import type { ReconPipelineArtifact } from '../../lib/sandbox/useReconPipelineRunner';
+import { selectPipelineLog } from '../../lib/sandbox/pipelineLogStore';
+import { ScopeEvaluator } from '../../domain/assessment/ScopeEvaluator';
+import { executionPolicyGuard } from '../../core/policy/ExecutionPolicyGuard';
 import { correlationService } from '../../domain/intelligence/CorrelationService';
+import { RECON_SCAN_MODES, type ReconScanModeId } from '../../lib/security/reconScanModes';
 import {
   extractFromJavaScript,
   SAMPLE_JS_BUNDLE,
   type ExtractedSecret,
 } from '../../lib/security/jsExtractor';
+import {
+  diffReconAssets,
+  loadReconSnapshot,
+  saveReconSnapshot,
+  type ReconSnapshot,
+} from '../../lib/security/reconDiffAndParams';
 import type { ReconAsset, ScopeItem } from '../../types';
 import styles from './ReconHub.module.css';
 
@@ -44,52 +59,106 @@ type ReconTab = 'surface_explorer' | 'js_secrets' | 'pipelines' | 'google_dorks'
 
 const RECON_TARGET_STORAGE_KEY = 'nexus_security_recon_target';
 const RECON_ASSETS_STORAGE_KEY = 'nexus_security_recon_assets';
+const SCOPE_STORAGE_KEY = 'nexus_security_scope';
 
-import ReconJsExtractorTab from './ReconJsExtractorTab';
-import ReconOsintTab from './ReconOsintTab';
+function readStoredScopeItems(): ScopeItem[] {
+  try {
+    const saved = projectLocalStorage.getItem(SCOPE_STORAGE_KEY);
+    const parsed = saved ? JSON.parse(saved) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeScopeItems(existing: ScopeItem[], incoming: ScopeItem[]): ScopeItem[] {
+  const merged = new Map<string, ScopeItem>();
+  existing.forEach((item) => merged.set(item.target.toLowerCase(), item));
+  incoming.forEach((item) => {
+    const key = item.target.toLowerCase();
+    merged.set(key, { ...merged.get(key), ...item });
+  });
+  return Array.from(merged.values());
+}
+
 import {
   SAMPLE_BOUNTY_ASSETS,
   buildReconPipelines,
   buildGoogleDorks,
   buildGithubDorks,
   buildCloudBuckets,
+  type ReconPipelineStep,
 } from '../../lib/security/reconPresets';
+
+const ReconJsExtractorTab = lazy(() => import('./ReconJsExtractorTab'));
+const ReconOsintTab = lazy(() => import('./ReconOsintTab'));
 
 export { SAMPLE_BOUNTY_ASSETS };
 
 export default function ReconHub({ onSendToAI }: ReconHubProps) {
   const [targetDomain, setTargetDomain] = useState(() => {
-    return projectLocalStorage.getItem(RECON_TARGET_STORAGE_KEY) || 'acmefinance.com';
+    return projectLocalStorage.getItem(RECON_TARGET_STORAGE_KEY) || '';
   });
+
+  const [scopeItems, setScopeItems] = useState<ScopeItem[]>(readStoredScopeItems);
+  const [reconSnapshot, setReconSnapshot] = useState<ReconSnapshot | null>(() =>
+    loadReconSnapshot()
+  );
 
   const [assets, setAssets] = useState<ReconAsset[]>(() => {
     try {
       const saved = projectLocalStorage.getItem(RECON_ASSETS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch (e) {
       console.error(e);
     }
-    return SAMPLE_BOUNTY_ASSETS;
+    return [];
   });
 
-  useEffect(() => {
-    try {
-      projectLocalStorage.setItem(RECON_TARGET_STORAGE_KEY, targetDomain);
-    } catch (e) {
-      console.error(e);
-    }
-  }, [targetDomain]);
+  useDebouncedProjectStorage(RECON_TARGET_STORAGE_KEY, targetDomain, 250);
+  useDebouncedProjectStorage(RECON_ASSETS_STORAGE_KEY, assets, 250);
 
+  // Keep the recon target picker synchronized with Scope Manager, including
+  // targets added by ingestion, engagement imports, and project switches.
   useEffect(() => {
-    try {
-      projectLocalStorage.setItem(RECON_ASSETS_STORAGE_KEY, JSON.stringify(assets));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [assets]);
+    let active = true;
+
+    const hydrateScope = async () => {
+      if (!active) return;
+      setScopeItems(readStoredScopeItems());
+      try {
+        const stored = await storageManager.getScope(getActiveProjectId());
+        if (active && stored.length > 0) {
+          setScopeItems((prev) => mergeScopeItems(prev, stored));
+        }
+      } catch {
+        // localStorage scope remains usable if IndexedDB is unavailable
+      }
+    };
+
+    void hydrateScope();
+
+    const unsubChanged = eventBus.subscribe('scope:changed', ({ items, projectId }) => {
+      if (!projectId || projectId === getActiveProjectId()) setScopeItems(items);
+    });
+    const unsubProject = eventBus.subscribe('project:switched', () => {
+      setReconSnapshot(loadReconSnapshot());
+      void hydrateScope();
+    });
+    const unsubImported = eventBus.subscribe('engagement:imported', ({ projectId }) => {
+      if (projectId === getActiveProjectId()) void hydrateScope();
+    });
+
+    return () => {
+      active = false;
+      unsubChanged();
+      unsubProject();
+      unsubImported();
+    };
+  }, []);
 
   // Listen for newly ingested recon assets from ArtifactIngestModal or other sources
   useEffect(() => {
@@ -104,7 +173,15 @@ export default function ReconHub({ onSendToAI }: ReconHubProps) {
   }, []);
 
   const [activeTab, setActiveTab] = useState<ReconTab>('surface_explorer');
+  const [activeScanMode, setActiveScanMode] = useState<ReconScanModeId>('full_web');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   // Surface Explorer Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -112,6 +189,11 @@ export default function ReconHub({ onSendToAI }: ReconHubProps) {
   const [riskFilter, setRiskFilter] = useState<string>('all');
   const [techFilter, setTechFilter] = useState<string>('all');
   const [expandedAdvisories, setExpandedAdvisories] = useState<Record<string, boolean>>({});
+
+  const reconDiff = useMemo(
+    () => diffReconAssets(reconSnapshot, assets),
+    [reconSnapshot, assets]
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -121,9 +203,52 @@ export default function ReconHub({ onSendToAI }: ReconHubProps) {
         .replace(/^https?:\/\//i, '')
         .replace(/\/.*$/, '')
         .replace(/^\*\./, '')
-        .trim() || 'acmefinance.com'
+        .trim() || 'target.example'
     );
   }, [targetDomain]);
+
+  const targetOptions = useMemo(() => {
+    const options = [...scopeItems]
+      .sort((a, b) => Number(b.inScope) - Number(a.inScope) || a.target.localeCompare(b.target))
+      .map((item) => ({
+        value: item.target,
+        label: item.target,
+        badge: item.inScope ? 'In-scope' : 'Out-of-scope',
+        icon: <Target size={12} color={item.inScope ? '#10b981' : '#ef4444'} />,
+      }));
+
+    const current = targetDomain.trim();
+    if (current && !options.some((option) => option.value.toLowerCase() === current.toLowerCase())) {
+      options.unshift({
+        value: targetDomain,
+        label: targetDomain,
+        badge: 'Custom',
+        icon: <Globe size={12} color="#38bdf8" />,
+      });
+    }
+    return options;
+  }, [scopeItems, targetDomain]);
+
+  const scopeStatus = useMemo(() => {
+    if (!targetDomain.trim()) {
+      return {
+        state: 'none' as const,
+        label: 'No target',
+        reason: 'Select a target before running pipelines.',
+      };
+    }
+    if (scopeItems.length === 0) {
+      return {
+        state: 'unscoped' as const,
+        label: 'Unscoped',
+        reason: 'No scope rules configured. Runs use your manually selected target.',
+      };
+    }
+    const evaluation = ScopeEvaluator.isTargetInScope(targetDomain, scopeItems);
+    return evaluation.inScope
+      ? { state: 'in' as const, label: 'In scope', reason: evaluation.reason }
+      : { state: 'out' as const, label: 'Out of scope', reason: evaluation.reason };
+  }, [scopeItems, targetDomain]);
 
   // Extract all distinct technologies from discovered assets for dropdown
   const allTechnologies = useMemo(() => {
@@ -209,24 +334,29 @@ export default function ReconHub({ onSendToAI }: ReconHubProps) {
       type: 'domain',
       inScope: true,
       techStack: asset.technologies || [asset.webserver || 'Web'],
-      notes: `Recon finding: [${asset.statusCode || 200}] ${asset.title || asset.host}`,
+      notes: `Recon finding: [${asset.statusCode ?? 'unverified'}] ${asset.title || asset.host}`,
       status: 'untested',
     };
     workbenchBridge.addScopeItems([scopeItem]);
+    setNotice(`Added ${asset.host} to scope. Pipelines can now target it.`);
   };
 
   // 1-Click Action: Add all filtered to scope
   const handleAddAllFilteredToScope = () => {
+    if (filteredAssets.length === 0) return;
     const scopeItems: ScopeItem[] = filteredAssets.map((asset, idx) => ({
       id: `scope-bulk-${idx}-${Date.now()}`,
       target: asset.url,
       type: 'domain',
       inScope: true,
       techStack: asset.technologies || ['Web'],
-      notes: `Bulk Recon Ingestion: [${asset.statusCode || 200}] ${asset.title || asset.host}`,
+      notes: `Bulk Recon Ingestion: [${asset.statusCode ?? 'unverified'}] ${asset.title || asset.host}`,
       status: 'untested',
     }));
     workbenchBridge.addScopeItems(scopeItems);
+    setNotice(
+      `Added ${scopeItems.length} asset${scopeItems.length === 1 ? '' : 's'} to scope.`
+    );
   };
 
   // 1-Click Action: Build Nuclei Template
@@ -301,9 +431,15 @@ Please formulate an aggressive bug bounty testing plan for this endpoint:
             if (result.scopeItems.length > 0) {
               workbenchBridge.addScopeItems(result.scopeItems);
             }
+            setNotice(
+              `Imported ${result.reconAssets.length} recon asset${
+                result.reconAssets.length === 1 ? '' : 's'
+              } from ${file.name}.`
+            );
           }
         } catch (err) {
           console.error('Ingestion failed in ReconHub:', err);
+          setNotice(`Could not import ${file.name}. Check that it is a valid recon export.`);
         }
       }
     };
@@ -317,7 +453,7 @@ Please formulate an aggressive bug bounty testing plan for this endpoint:
   };
 
   // JS Secret & Endpoint Extractor State
-  const [jsInput, setJsInput] = useState<string>(SAMPLE_JS_BUNDLE);
+  const [jsInput, setJsInput] = useState<string>('');
   const jsFileInputRef = useRef<HTMLInputElement>(null);
   const [jsFilter, setJsFilter] = useState<'all' | 'secrets' | 'endpoints'>('all');
 
@@ -391,6 +527,82 @@ Please provide:
     reader.readAsText(file);
   };
 
+  const pipelineRunner = useReconPipelineRunner();
+  const handleRunPipeline = (pipeline: ReconPipelineStep) => {
+    void pipelineRunner.run(pipeline.id, pipeline.name, pipeline.command, targetDomain, scopeItems);
+  };
+
+  const handleViewPipelineLog = (pipelineId: string) => {
+    selectPipelineLog(pipelineId);
+    workbenchBridge.openTerminal();
+  };
+
+  const handleOpenShell = () => {
+    workbenchBridge.openTerminal();
+  };
+
+  // Push hostnames/URLs from a completed pipeline's output file into the
+  // Attack Surface, so recon results flow into the rest of the workbench.
+  const handleImportArtifact = (artifact: ReconPipelineArtifact) => {
+    const hostLinePattern =
+      /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:\/\S*)?$/i;
+    const lines = artifact.preview
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const imported: ReconAsset[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+
+    for (const line of lines) {
+      if (imported.length >= 500) break;
+      if (!hostLinePattern.test(line)) continue;
+      const isUrl = /^https?:\/\//i.test(line);
+      const candidate = isUrl ? line : `https://${line}`;
+      let parsed: URL;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const key = parsed.href.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      imported.push({
+        id: `pipeline-asset-${now}-${imported.length}`,
+        url: parsed.href,
+        host: parsed.hostname,
+        port: parsed.port
+          ? Number(parsed.port)
+          : parsed.protocol === 'https:'
+            ? 443
+            : 80,
+        protocol: parsed.protocol === 'https:' ? 'https' : 'http',
+        source: isUrl ? 'endpoints' : 'subdomains',
+        riskScore: 'info',
+        createdAt: now,
+      });
+    }
+
+    if (imported.length === 0) {
+      setNotice(`No hostnames or URLs found in ${artifact.path}.`);
+      return;
+    }
+
+    setAssets((prev) => {
+      const map = new Map<string, ReconAsset>();
+      prev.forEach((asset) => map.set(asset.url.toLowerCase(), asset));
+      imported.forEach((asset) => map.set(asset.url.toLowerCase(), asset));
+      return Array.from(map.values());
+    });
+    setActiveTab('surface_explorer');
+    const fileName = artifact.path.split(/[\\/]/).pop() || artifact.path;
+    setNotice(
+      `Added ${imported.length} result${imported.length === 1 ? '' : 's'} from ${fileName} to the attack surface.`
+    );
+  };
+
   const pipelines = useMemo(() => buildReconPipelines(cleanDomain), [cleanDomain]);
   const googleDorks = useMemo(() => buildGoogleDorks(cleanDomain), [cleanDomain]);
   const githubDorks = useMemo(() => buildGithubDorks(cleanDomain), [cleanDomain]);
@@ -400,14 +612,49 @@ Please provide:
     <div className={styles.reconContainer}>
       {/* Target Domain Input Bar */}
       <div className={styles.targetCard}>
-        <Globe size={16} color="var(--accent-color)" />
-        <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>Active Target Domain:</span>
-        <input
-          className={styles.targetInput}
-          value={targetDomain}
-          onChange={(e) => setTargetDomain(e.target.value)}
-          placeholder="example.com"
-        />
+        <div className={styles.targetLabelGroup}>
+          <Globe size={16} color="var(--accent-color)" />
+          <span className={styles.targetLabel}>Target</span>
+        </div>
+        {scopeItems.length > 0 ? (
+          <CustomSelect
+            value={targetDomain}
+            onChange={setTargetDomain}
+            options={targetOptions}
+            placeholder="Select a scope target"
+            ariaLabel="Active target domain"
+            className={styles.targetSelect}
+            triggerClassName={styles.targetSelectTrigger}
+          />
+        ) : (
+          <input
+            className={styles.targetInput}
+            value={targetDomain}
+            onChange={(e) => setTargetDomain(e.target.value)}
+            placeholder="example.com"
+            title="Add targets in Scope Manager to select them here"
+          />
+        )}
+        <span
+          className={`${styles.scopeBadge} ${styles[`scope_${scopeStatus.state}`]}`}
+          title={scopeStatus.reason}
+        >
+          {scopeStatus.state === 'in' ? (
+            <ShieldCheck size={11} />
+          ) : scopeStatus.state === 'out' || scopeStatus.state === 'none' ? (
+            <ShieldAlert size={11} />
+          ) : (
+            <Shield size={11} />
+          )}
+          {scopeStatus.label}
+        </span>
+        <button
+          className={styles.btn}
+          onClick={() => workbenchBridge.switchTab('scope')}
+          title="Open Scope Manager to add or edit targets"
+        >
+          <Target size={12} color="#38bdf8" /> Manage Scope
+        </button>
         <button
           className={`${styles.btn} ${styles.btnPrimary}`}
           onClick={() => {
@@ -423,6 +670,72 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
         >
           <Sparkles size={13} /> AI Recon Plan
         </button>
+      </div>
+
+      {scopeStatus.state === 'out' && (
+        <div className={styles.scopeWarning} role="status">
+          <ShieldAlert size={13} />
+          <span>
+            {scopeStatus.reason} Pipeline runs against this target will be blocked until it is
+            added to scope.
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div className={styles.noticeBar} role="status">
+          <Check size={13} />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Scan Mode Presets (Sn1per-inspired noise & workflow profiles) */}
+      <div
+        data-testid="recon-scan-modes-strip"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.35rem',
+          flexWrap: 'wrap',
+          padding: '0.35rem 0.6rem',
+          borderRadius: '7px',
+          background: 'rgba(15, 23, 42, 0.5)',
+          border: '1px solid rgba(148, 163, 184, 0.16)',
+          fontSize: '0.7rem',
+        }}
+      >
+        <span style={{ fontWeight: 700, color: '#94a3b8', marginRight: '0.2rem' }}>Mode:</span>
+        {RECON_SCAN_MODES.map((mode) => {
+          const active = activeScanMode === mode.id;
+          return (
+            <button
+              key={mode.id}
+              type="button"
+              className={styles.btn}
+              style={{
+                fontSize: '0.69rem',
+                padding: '2px 8px',
+                borderColor: active ? 'rgba(16, 185, 129, 0.55)' : undefined,
+                background: active ? 'rgba(16, 185, 129, 0.16)' : undefined,
+                color: active ? '#6ee7b7' : undefined,
+              }}
+              onClick={() => {
+                setActiveScanMode(mode.id);
+                executionPolicyGuard.updateConfig({
+                  maxRequestsPerSecondPerDomain: mode.maxRequestsPerSecond,
+                  maxSessionRequestBudget: mode.maxSessionBudget,
+                });
+                setActiveTab(mode.targetTab);
+                setNotice(
+                  `Mode "${mode.label}" active — ${mode.maxRequestsPerSecond} req/s cap, ${mode.maxSessionBudget} session budget.`
+                );
+              }}
+              title={`${mode.description} (${mode.maxRequestsPerSecond} req/s, budget ${mode.maxSessionBudget})`}
+            >
+              {mode.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Sub Tabs Bar */}
@@ -488,6 +801,18 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
             </button>
             <button
               className={styles.btn}
+              onClick={() => {
+                const snap = saveReconSnapshot(assets);
+                setReconSnapshot(snap);
+                setNotice(`Saved recon baseline snapshot (${snap.assets.length} asset(s)). Future scans will diff against this baseline.`);
+              }}
+              disabled={assets.length === 0}
+              title="Snapshot current attack surface to detect new assets, status flips, and new tech on future scans"
+            >
+              <ShieldCheck size={12} /> Snapshot Baseline
+            </button>
+            <button
+              className={styles.btn}
               onClick={() => setAssets(SAMPLE_BOUNTY_ASSETS)}
               title="Reset to sample enterprise bug bounty dataset"
             >
@@ -550,6 +875,51 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
       {/* Surface Explorer View */}
       {activeTab === 'surface_explorer' && (
         <>
+          {reconDiff &&
+            (reconDiff.newUrls.length > 0 ||
+              reconDiff.statusFlipped.length > 0 ||
+              reconDiff.newTechByUrl.length > 0) && (
+              <div
+                data-testid="recon-diff-banner"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                  padding: '0.45rem 0.7rem',
+                  borderRadius: '7px',
+                  background: 'rgba(16, 185, 129, 0.09)',
+                  border: '1px solid rgba(16, 185, 129, 0.32)',
+                  fontSize: '0.73rem',
+                  color: '#a7f3d0',
+                }}
+              >
+                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <strong>Changes since snapshot:</strong>
+                  {reconDiff.newUrls.length > 0 && (
+                    <span>+{reconDiff.newUrls.length} new asset(s)</span>
+                  )}
+                  {reconDiff.statusFlipped.length > 0 && (
+                    <span>
+                      {reconDiff.statusFlipped.length} status flip(s) (e.g.{' '}
+                      {reconDiff.statusFlipped[0].from ?? '?'}→{reconDiff.statusFlipped[0].to})
+                    </span>
+                  )}
+                  {reconDiff.newTechByUrl.length > 0 && (
+                    <span>{reconDiff.newTechByUrl.length} asset(s) with new tech</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={styles.btn}
+                  style={{ padding: '2px 7px', fontSize: '0.68rem' }}
+                  onClick={() => setReconSnapshot(saveReconSnapshot(assets))}
+                >
+                  Update Baseline
+                </button>
+              </div>
+            )}
           {/* Key Metric Tiles */}
           <div className={styles.metricsStrip}>
             <div className={styles.metricCard}>
@@ -645,6 +1015,7 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
               <button
                 className={styles.btn}
                 onClick={handleAddAllFilteredToScope}
+                disabled={filteredAssets.length === 0}
                 title="Send all filtered assets to ScopeManager"
               >
                 <Target size={12} color="#38bdf8" /> Add ({filteredAssets.length}) to Scope
@@ -667,15 +1038,17 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
           ) : (
             <div className={styles.assetList}>
               {filteredAssets.map((asset) => {
-                const code = asset.statusCode || 200;
+                const code = asset.statusCode;
                 const statusClass =
-                  code >= 200 && code < 300
-                    ? styles.status2xx
-                    : code >= 300 && code < 400
-                      ? styles.status3xx
-                      : code >= 400 && code < 500
-                        ? styles.status4xx
-                        : styles.status5xx;
+                  code === undefined
+                    ? styles.statusUnknown
+                    : code >= 200 && code < 300
+                      ? styles.status2xx
+                      : code >= 300 && code < 400
+                        ? styles.status3xx
+                        : code >= 400 && code < 500
+                          ? styles.status4xx
+                          : styles.status5xx;
 
                 const riskClass =
                   asset.riskScore === 'critical'
@@ -703,7 +1076,16 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
                   <div key={asset.id} className={`${styles.assetCard} ${riskClass}`}>
                     <div className={styles.assetHeader}>
                       <div className={styles.assetTitleRow}>
-                        <span className={`${styles.statusBadge} ${statusClass}`}>{code}</span>
+                        <span
+                          className={`${styles.statusBadge} ${statusClass}`}
+                          title={
+                            code === undefined
+                              ? 'No HTTP status yet (imported from recon output)'
+                              : `HTTP ${code}`
+                          }
+                        >
+                          {code ?? '—'}
+                        </span>
                         {asset.riskScore && (
                           <span className={`${styles.riskBadge} ${riskBadgeClass}`}>
                             {asset.riskScore}
@@ -924,32 +1306,43 @@ Generate an end-to-end OSINT and Reconnaissance Attack Plan tailored specificall
 
       {/* JS Secret & Endpoint Extractor View */}
       {activeTab === 'js_secrets' && (
-        <ReconJsExtractorTab
-          cleanDomain={cleanDomain}
-          jsInput={jsInput}
-          setJsInput={setJsInput}
-          jsFilter={jsFilter}
-          setJsFilter={setJsFilter}
-          jsResult={jsResult}
-          copiedId={copiedId}
-          onCopy={handleCopy}
-          onAddEndpointsToSurface={handleAddJsEndpointsToAttackSurface}
-          onCreateSecretFinding={handleCreateSecretFinding}
-          onAISecretPoC={handleAISecretPoC}
-        />
+        <Suspense fallback={null}>
+          <ReconJsExtractorTab
+            cleanDomain={cleanDomain}
+            jsInput={jsInput}
+            setJsInput={setJsInput}
+            jsFilter={jsFilter}
+            setJsFilter={setJsFilter}
+            jsResult={jsResult}
+            copiedId={copiedId}
+            onCopy={handleCopy}
+            onAddEndpointsToSurface={handleAddJsEndpointsToAttackSurface}
+            onCreateSecretFinding={handleCreateSecretFinding}
+            onAISecretPoC={handleAISecretPoC}
+          />
+        </Suspense>
       )}
 
       {/* Grid Content for Other Tabs */}
       {activeTab !== 'surface_explorer' && activeTab !== 'js_secrets' && (
-        <ReconOsintTab
-          activeTab={activeTab}
-          pipelines={pipelines}
-          googleDorks={googleDorks}
-          githubDorks={githubDorks}
-          cloudBuckets={cloudBuckets}
-          copiedId={copiedId}
-          onCopy={handleCopy}
-        />
+        <Suspense fallback={null}>
+          <ReconOsintTab
+            activeTab={activeTab}
+            pipelines={pipelines}
+            googleDorks={googleDorks}
+            githubDorks={githubDorks}
+            cloudBuckets={cloudBuckets}
+            copiedId={copiedId}
+            onCopy={handleCopy}
+            pipelineRuns={pipelineRunner.runs}
+            scopeState={scopeStatus.state}
+            onRunPipeline={handleRunPipeline}
+            onStopPipeline={pipelineRunner.stop}
+            onOpenShell={handleOpenShell}
+            onViewPipelineLog={handleViewPipelineLog}
+            onImportArtifact={handleImportArtifact}
+          />
+        </Suspense>
       )}
     </div>
   );
