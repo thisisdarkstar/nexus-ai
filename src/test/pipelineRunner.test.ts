@@ -120,4 +120,35 @@ describe('PipelineRunner', () => {
     expect(suites.some((s) => s.framework === 'curl')).toBe(true);
     expect(suites.every((s) => s.wasExecuted === false)).toBe(true);
   });
+
+  it('audits OpenAPI rawInput and drafts heuristic findings for relative endpoint paths', async () => {
+    const apiPreset = PRESET_PIPELINES.find((p) => p.id === 'pipeline-api-contract');
+    expect(apiPreset).toBeDefined();
+
+    const spec = JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'Test API', version: '1.0.0' },
+      servers: [{ url: '/v1' }],
+      paths: {
+        '/admin/impersonate': {
+          post: {
+            summary: 'Impersonate user',
+            security: [],
+            responses: { '200': { description: 'OK' } },
+          },
+        },
+      },
+    });
+
+    const runner = new PipelineRunner(apiPreset!, { rawInput: spec });
+    const midCtx = await runner.execute();
+    expect(runner.isWaitingForApproval()).toBe(true);
+    expect(midCtx.flaggedAdvisories.length).toBeGreaterThanOrEqual(1);
+
+    const finalCtx = await runner.approveAndContinue();
+    expect(runner.isWaitingForApproval()).toBe(false);
+    expect(finalCtx.draftFindings.length).toBeGreaterThanOrEqual(1);
+    expect(finalCtx.draftFindings[0].verificationStatus).toBe('heuristic');
+    expect(finalCtx.draftFindings[0].targetEndpoint).toBe('/v1/admin/impersonate');
+  });
 });

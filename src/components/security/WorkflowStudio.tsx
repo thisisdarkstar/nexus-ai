@@ -25,12 +25,91 @@ import { AssetGraph } from '../../domain/graph/AssetGraph';
 import { plannerAgent } from '../../core/agents/PlannerAgent';
 import { agentScheduler } from '../../core/agents/AgentScheduler';
 import type { MissionRunState, NoiseProfile } from '../../core/agents/types';
-import { getActiveProjectId } from '../../core/storage/projectStorage';
+import { getActiveProjectId, projectLocalStorage } from '../../core/storage/projectStorage';
 import { storageManager } from '../../core/storage/StorageManager';
+import { eventBus } from '../../core/bus/EventBus';
+import { workbenchBridge } from '../../lib/security/workbenchBridge';
 import CustomSelect from '../common/CustomSelect';
 import ExplorationGraphViewer from './ExplorationGraphViewer';
-import type { ReconAsset, ScopeItem, VulnerabilityFinding } from '../../types';
+import type { ReconAsset, ScopeItem, VAPTReport, VulnerabilityFinding } from '../../types';
 import styles from './WorkflowStudio.module.css';
+
+const SAMPLE_WORKFLOW_ASSETS: ReconAsset[] = [
+  {
+    id: 'ast-demo-1',
+    url: 'https://api.acme.corp/actuator/env',
+    host: 'api.acme.corp',
+    technologies: ['Spring Boot Actuator', 'Java'],
+    riskScore: 'high',
+    statusCode: 200,
+  },
+  {
+    id: 'ast-demo-2',
+    url: 'https://staging.acme.corp/.env',
+    host: 'staging.acme.corp',
+    technologies: ['Nginx'],
+    riskScore: 'critical',
+    statusCode: 200,
+  },
+  {
+    id: 'ast-demo-3',
+    url: 'https://thirdparty-cdn.external.net/lib.js',
+    host: 'thirdparty-cdn.external.net',
+    technologies: ['React'],
+    riskScore: 'low',
+    statusCode: 200,
+  },
+];
+
+const SAMPLE_WORKFLOW_SCOPE: ScopeItem[] = [
+  {
+    id: 'scp-1',
+    target: '*.acme.corp',
+    type: 'domain',
+    inScope: true,
+    status: 'in_progress',
+  },
+  {
+    id: 'scp-2',
+    target: 'thirdparty-cdn.external.net',
+    type: 'domain',
+    inScope: false,
+    status: 'verified_clean',
+  },
+];
+
+function readApiStudioSpec(): string {
+  try {
+    const raw = projectLocalStorage.getItem('nexus_security_api_studio_v1');
+    if (!raw) return '';
+    const parsed = JSON.parse(raw) as { specInput?: string };
+    return typeof parsed.specInput === 'string' ? parsed.specInput : '';
+  } catch {
+    return '';
+  }
+}
+
+function readLocalScopeItems(): ScopeItem[] {
+  try {
+    const raw = projectLocalStorage.getItem('nexus_security_scope');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as ScopeItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readExistingReportFindings(): VulnerabilityFinding[] {
+  try {
+    const raw = projectLocalStorage.getItem('nexus_security_report');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Partial<VAPTReport>;
+    return Array.isArray(parsed.findings) ? parsed.findings : [];
+  } catch {
+    return [];
+  }
+}
 
 interface WorkflowStudioProps {
   onSendToAI?: (prompt: string) => void;
@@ -65,8 +144,36 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
     advisoryCount: 0,
     findingsCount: 0,
   });
+  const [useSampleData, setUseSampleData] = useState<boolean>(false);
+  const [dataSummary, setDataSummary] = useState<{
+    assets: number;
+    scope: number;
+    hasApiSpec: boolean;
+  }>({ assets: 0, scope: 0, hasApiSpec: false });
+  const [dataVersion, setDataVersion] = useState<number>(0);
 
   const runnerRef = useRef<PipelineRunner | null>(null);
+  const useSampleDataRef = useRef<boolean>(useSampleData);
+  useEffect(() => {
+    useSampleDataRef.current = useSampleData;
+  }, [useSampleData]);
+
+  useEffect(() => {
+    const bump = () => setDataVersion((v) => v + 1);
+    const unsubs = [
+      eventBus.subscribe('project:switched', () => {
+        setUseSampleData(false);
+        bump();
+      }),
+      eventBus.subscribe('engagement:imported', bump),
+      eventBus.subscribe('recon:assets-added', bump),
+      eventBus.subscribe('workbench:add-recon-assets', bump),
+      eventBus.subscribe('scope:added', bump),
+      eventBus.subscribe('scope:changed', bump),
+      eventBus.subscribe('workbench:add-scope', bump),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, []);
 
   useEffect(() => {
     const pid = getActiveProjectId();
@@ -178,17 +285,26 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
     setCurrentDefinition(nextPreset);
   }
 
-  // Initialize runner when preset changes
+  // Initialize runner from real engagement data (or explicit Sample Data mode)
   useEffect(() => {
+    let active = true;
     const preset = PRESET_PIPELINES.find((p) => p.id === selectedPresetId) || PRESET_PIPELINES[0];
 
     const initRunner = async () => {
+      const pid = getActiveProjectId();
       let assets: ReconAsset[] = [];
       let scopeRules: ScopeItem[] = [];
+      const apiSpecText = useSampleData ? '' : readApiStudioSpec();
 
-      try {
-        const storedAssets = await storageManager.getAssets(getActiveProjectId());
-        if (storedAssets && storedAssets.length > 0) {
+      if (useSampleData) {
+        assets = SAMPLE_WORKFLOW_ASSETS;
+        scopeRules = SAMPLE_WORKFLOW_SCOPE;
+      } else {
+        try {
+          const [storedAssets, storedScope] = await Promise.all([
+            storageManager.getAssets(pid).catch(() => []),
+            storageManager.getScope(pid).catch(() => []),
+          ]);
           assets = storedAssets.map((a) => ({
             id: a.id,
             url: a.url,
@@ -198,65 +314,32 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
             statusCode: a.statusCode,
             riskScore: a.riskScore,
           }));
-        } else {
-          // Provide mock sample assets if storage is empty
-          assets = [
-            {
-              id: 'ast-demo-1',
-              url: 'https://api.acme.corp/actuator/env',
-              host: 'api.acme.corp',
-              technologies: ['Spring Boot Actuator', 'Java'],
-              riskScore: 'high',
-              statusCode: 200,
-            },
-            {
-              id: 'ast-demo-2',
-              url: 'https://staging.acme.corp/.env',
-              host: 'staging.acme.corp',
-              technologies: ['Nginx'],
-              riskScore: 'critical',
-              statusCode: 200,
-            },
-            {
-              id: 'ast-demo-3',
-              url: 'https://thirdparty-cdn.external.net/lib.js',
-              host: 'thirdparty-cdn.external.net',
-              technologies: ['React'],
-              riskScore: 'low',
-              statusCode: 200,
-            },
-          ];
-        }
 
-        const storedScope = await storageManager.getScope(getActiveProjectId());
-        if (storedScope && storedScope.length > 0) {
-          scopeRules = storedScope;
-        } else {
-          scopeRules = [
-            {
-              id: 'scp-1',
-              target: '*.acme.corp',
-              type: 'domain',
-              inScope: true,
-              status: 'in_progress',
-            },
-            {
-              id: 'scp-2',
-              target: 'thirdparty-cdn.external.net',
-              type: 'domain',
-              inScope: false,
-              status: 'verified_clean',
-            },
-          ];
+          const scopeByTarget = new Map<string, ScopeItem>();
+          for (const s of storedScope) scopeByTarget.set(s.target.toLowerCase(), s);
+          for (const s of readLocalScopeItems()) {
+            if (!scopeByTarget.has(s.target.toLowerCase())) {
+              scopeByTarget.set(s.target.toLowerCase(), s);
+            }
+          }
+          scopeRules = Array.from(scopeByTarget.values());
+        } catch {
+          // Leave empty cleanly on storage error
         }
-      } catch {
-        // Fallback
       }
+
+      if (!active) return;
+      setDataSummary({
+        assets: assets.length,
+        scope: scopeRules.length,
+        hasApiSpec: Boolean(apiSpecText.trim()),
+      });
 
       const newRunner = new PipelineRunner(
         preset,
         {
-          projectId: getActiveProjectId(),
+          projectId: pid,
+          rawInput: apiSpecText,
           assets,
           scopeRules,
         },
@@ -277,8 +360,44 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
       setIsRunning(false);
     };
 
-    initRunner();
-  }, [selectedPresetId]);
+    void initRunner();
+    return () => {
+      active = false;
+    };
+  }, [selectedPresetId, useSampleData, dataVersion]);
+
+  const persistDraftFindings = (drafts: VulnerabilityFinding[]) => {
+    if (drafts.length === 0) return;
+    if (useSampleDataRef.current) {
+      setAllLogs((prev) => [
+        ...prev,
+        `[PREVIEW] Sample Data mode active — ${drafts.length} draft finding(s) kept in memory only (not saved to Report Studio).`,
+      ]);
+      return;
+    }
+
+    const existing = readExistingReportFindings();
+    const existingKeys = new Set(
+      existing.map((f) => `${(f.title || '').toLowerCase()}|${(f.targetEndpoint || '').toLowerCase()}`)
+    );
+    let added = 0;
+    let skipped = 0;
+    const pid = getActiveProjectId();
+    for (const draft of drafts) {
+      const key = `${draft.title.toLowerCase()}|${(draft.targetEndpoint || '').toLowerCase()}`;
+      if (existingKeys.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      existingKeys.add(key);
+      workbenchBridge.addFinding(draft, pid);
+      added += 1;
+    }
+    setAllLogs((prev) => [
+      ...prev,
+      `[REPORT STUDIO] Filed ${added} heuristic draft finding(s) to Report Studio${skipped > 0 ? ` (${skipped} already existed)` : ''}.`,
+    ]);
+  };
 
   const handleRunPipeline = async () => {
     if (!runnerRef.current) return;
@@ -287,7 +406,8 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
 
     try {
       const ctx = await runnerRef.current.execute();
-      setIsWaitingApproval(runnerRef.current.isWaitingForApproval());
+      const waiting = runnerRef.current.isWaitingForApproval();
+      setIsWaitingApproval(waiting);
       setContextMetrics({
         inScopeCount: ctx.inScopeAssets.length,
         advisoryCount: ctx.flaggedAdvisories.length,
@@ -296,7 +416,8 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
         prioritizedCount: ctx.prioritizedItems ? ctx.prioritizedItems.length : undefined,
         regressionCount: ctx.regressionSuites ? ctx.regressionSuites.length : undefined,
       });
-      if (!runnerRef.current.isWaitingForApproval()) {
+      if (!waiting) {
+        persistDraftFindings(ctx.draftFindings);
         setAllLogs((prev) => [...prev, `[PIPELINE] Execution completed successfully.`]);
       }
     } catch (err: unknown) {
@@ -314,7 +435,8 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
 
     try {
       const ctx = await runnerRef.current.approveAndContinue();
-      setIsWaitingApproval(runnerRef.current.isWaitingForApproval());
+      const waiting = runnerRef.current.isWaitingForApproval();
+      setIsWaitingApproval(waiting);
       setContextMetrics({
         inScopeCount: ctx.inScopeAssets.length,
         advisoryCount: ctx.flaggedAdvisories.length,
@@ -323,8 +445,9 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
         prioritizedCount: ctx.prioritizedItems ? ctx.prioritizedItems.length : undefined,
         regressionCount: ctx.regressionSuites ? ctx.regressionSuites.length : undefined,
       });
-      if (!runnerRef.current.isWaitingForApproval()) {
-        setAllLogs((prev) => [...prev, '[PIPELINE] All stages finished. Findings drafted.']);
+      if (!waiting) {
+        persistDraftFindings(ctx.draftFindings);
+        setAllLogs((prev) => [...prev, '[PIPELINE] All stages finished.']);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -376,6 +499,20 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
           </button>
           {studioMode === 'pipeline' && (
             <>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => setUseSampleData((prev) => !prev)}
+                disabled={isRunning}
+                title={
+                  useSampleData
+                    ? 'Switch back to real engagement data'
+                    : 'Load sample acme.corp preview data (findings stay in memory only)'
+                }
+              >
+                {useSampleData ? 'Use Project Data' : 'Sample Data'}
+              </button>
+
               <button
                 type="button"
                 className={styles.btn}
@@ -637,6 +774,40 @@ export default function WorkflowStudio({ onSendToAI }: WorkflowStudioProps) {
             <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
               {currentDefinition.description}
             </div>
+          </div>
+
+          {/* Data Source Status */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+              padding: '0.45rem 0.75rem',
+              borderRadius: '7px',
+              background: useSampleData
+                ? 'rgba(245, 158, 11, 0.08)'
+                : 'rgba(15, 23, 42, 0.45)',
+              border: useSampleData
+                ? '1px solid rgba(245, 158, 11, 0.3)'
+                : '1px solid rgba(148, 163, 184, 0.14)',
+              fontSize: '0.74rem',
+              color: useSampleData ? '#fde68a' : '#94a3b8',
+              flexShrink: 0,
+            }}
+          >
+            <span>
+              {useSampleData
+                ? 'Preview mode: using sample acme.corp assets & scope (draft findings are not saved to Report Studio).'
+                : selectedPresetId === 'pipeline-api-contract'
+                  ? dataSummary.hasApiSpec
+                    ? 'Connected to active OpenAPI specification from API Studio.'
+                    : 'No OpenAPI spec loaded in API Studio yet. Paste or load a spec in API Studio first.'
+                  : dataSummary.assets === 0 && dataSummary.scope === 0
+                    ? 'No recon assets or scope rules loaded for this project yet. Add data in Recon Hub / Scope Manager, or click Sample Data to preview.'
+                    : `Using project data: ${dataSummary.assets} recon asset(s), ${dataSummary.scope} scope rule(s).`}
+            </span>
           </div>
 
           {/* Checkpoint Alert Banner (Waiting for Approval) */}

@@ -264,8 +264,8 @@ export class PipelineRunner {
       }
 
       case 'api_contract_audit': {
-        if (!this.context.rawInput) {
-          step.logs.push('No raw OpenAPI spec provided in context. Skipping contract audit.');
+        if (!this.context.rawInput || !this.context.rawInput.trim()) {
+          step.logs.push('No OpenAPI spec found in API Studio. Paste/upload a spec in API Studio to audit.');
           step.outputSummary = 'No schema provided to audit.';
           return;
         }
@@ -274,7 +274,21 @@ export class PipelineRunner {
         const audit = OpenApiParser.parse(this.context.rawInput);
         step.logs.push(`Parsed ${audit.endpoints.length} routes from '${audit.title}' v${audit.version}.`);
         step.logs.push(`Auth Gap Matrix: ${audit.gapMatrix.unauthenticatedCount} unprotected routes, ${audit.gapMatrix.criticalGapsCount} critical.`);
-        step.outputSummary = `${audit.endpoints.length} routes audited: ${audit.gapMatrix.unauthenticatedCount} missing auth schemes.`;
+
+        const apiAdvisories: PipelineExecutionContext['flaggedAdvisories'] = audit.endpoints
+          .filter((ep) => ep.riskLevel === 'critical' || ep.riskLevel === 'high' || ep.isUnauthenticated)
+          .map((ep) => ({
+            assetUrl: `${audit.basePath.replace(/\/$/, '')}${ep.path}` || ep.path,
+            tech: `OpenAPI (${ep.method})`,
+            cweId: ep.owaspCategories[0]?.split(' ')[0] || 'CWE-285',
+            title: `API Security Gap: [${ep.method}] ${ep.path}`,
+            severity: ep.riskLevel,
+          }));
+        this.context.flaggedAdvisories = [...this.context.flaggedAdvisories, ...apiAdvisories];
+        if (apiAdvisories.length > 0) {
+          step.logs.push(`Flagged ${apiAdvisories.length} endpoint(s) with authentication or risk gaps for review.`);
+        }
+        step.outputSummary = `${audit.endpoints.length} routes audited: ${audit.gapMatrix.unauthenticatedCount} missing auth schemes, ${apiAdvisories.length} flagged.`;
         break;
       }
 
@@ -342,13 +356,19 @@ export class PipelineRunner {
 
         for (let idx = 0; idx < this.context.flaggedAdvisories.length; idx++) {
           const item = this.context.flaggedAdvisories[idx];
+          let targetLabel = item.assetUrl;
+          try {
+            targetLabel = new URL(item.assetUrl).hostname || item.assetUrl;
+          } catch {
+            // Keep relative API paths or non-URL targets verbatim
+          }
           findings.push({
             id: `FIND-${Date.now()}-${idx + 1}`,
-            title: `Potential ${item.title} on ${new URL(item.assetUrl).hostname || item.assetUrl}`,
+            title: `Potential ${item.title} on ${targetLabel}`,
             severity: item.severity as VulnerabilityFinding['severity'],
             cweId: item.cweId,
             targetEndpoint: item.assetUrl,
-            description: `Automated analysis identified technology fingerprint for ${item.tech}. Manual defensive verification is required.`,
+            description: `Automated analysis identified ${item.tech} signal on ${item.assetUrl}. Manual defensive verification is required.`,
             remediation: `Review defensive hardening guidelines for ${item.tech} and ensure principle of least privilege is applied.`,
             status: 'open',
             verificationStatus: 'heuristic',
