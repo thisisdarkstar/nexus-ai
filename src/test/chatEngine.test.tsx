@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { render, renderHook, act, screen, waitFor } from '@testing-library/react';
+import MessageItem from '../components/chat/MessageItem';
 import { useChatEngine } from '../hooks/useChatEngine';
 import { providerManager } from '../lib/providers/ProviderManager';
 import { db } from '../lib/db';
@@ -390,5 +391,41 @@ describe('useChatEngine Branching, Cross-Model Regenerate & Project Isolation', 
       result.current.handleDeleteMessage(1);
     });
     expect(result.current.messages).toHaveLength(1);
+  });
+
+  it('keeps Save to Notes, Source, and branch delete visible on historical branches even while generating', () => {
+    render(
+      <MessageItem
+        msg={{
+          role: 'ai',
+          content: 'Historical complete answer',
+          branchIndex: 1,
+          branches: [
+            { role: 'ai', content: 'Branch 1' },
+            { role: 'ai', content: 'Historical complete answer' },
+          ],
+          headSnapshot: { role: 'ai', content: 'Actively streaming...' },
+        }}
+        i={1}
+        isLatest={true}
+        isGenerating={true}
+        onEdit={() => {}}
+        onRegenerate={() => {}}
+        onSwitchBranch={() => {}}
+        onDeleteMessage={() => {}}
+        onCopy={() => {}}
+        copiedIndex={null}
+        onSpeak={() => {}}
+        isSpeaking={false}
+        availableModels={[]}
+        settings={makeSettings()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Save to Notes/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Source/i })).toBeTruthy();
+    const removeBranch = screen.getByRole('button', { name: /Remove current response branch/i }) as HTMLButtonElement;
+    expect(removeBranch).toBeTruthy();
+    expect(removeBranch.disabled).toBe(true);
   });
 });

@@ -188,6 +188,10 @@ export default memo(function MessageItem({
   }, [showRaw]);
 
   const isUser = msg.role === 'user';
+  const isViewingHead =
+    !msg.branches?.length ||
+    (msg.branchIndex ?? msg.branches.length) === msg.branches.length;
+  const isStreamingThisReply = isGenerating && isLatest && isViewingHead;
   const parsed = useMemo(() => {
     return !isUser && msg.content
       ? extractThinkingAndContent(msg.content)
@@ -243,15 +247,18 @@ export default memo(function MessageItem({
               >
                 <RotateCw size={13} /> Retry
               </button>
-              {onDeleteMessage && !isGenerating && (
+              {onDeleteMessage && (
                 <button
                   type="button"
                   onClick={() => onDeleteMessage(i)}
+                  disabled={isGenerating}
                   className={styles.errorDismissBtn}
                   title={
-                    msg.branches && msg.branches.length > 0
-                      ? 'Remove this failed response branch'
-                      : 'Remove failed response'
+                    isGenerating
+                      ? 'Wait for active generation to finish before removing'
+                      : msg.branches && msg.branches.length > 0
+                        ? 'Remove this failed response branch'
+                        : 'Remove failed response'
                   }
                   aria-label="Remove failed response"
                 >
@@ -275,12 +282,17 @@ export default memo(function MessageItem({
               >
                 <RotateCw size={12} /> Retry Prompt
               </button>
-              {onDeleteMessage && !isGenerating && (
+              {onDeleteMessage && (
                 <button
                   type="button"
                   onClick={() => onDeleteMessage(i)}
+                  disabled={isGenerating}
                   className={styles.errorDismissBtn}
-                  title="Remove cancelled response"
+                  title={
+                    isGenerating
+                      ? 'Wait for active generation to finish before removing'
+                      : 'Remove cancelled response'
+                  }
                   aria-label="Remove cancelled response"
                 >
                   <Trash2 size={12} /> Remove
@@ -442,7 +454,7 @@ export default memo(function MessageItem({
             )}
           </button>
 
-          {!isUser && !isGenerating && (
+          {!isUser && !isStreamingThisReply && (
             <button
               type="button"
               onClick={() => {
@@ -465,7 +477,7 @@ export default memo(function MessageItem({
             </button>
           )}
 
-          {!isUser && !isGenerating && (
+          {!isUser && !isStreamingThisReply && (
             <button
               onClick={() => setShowRaw((s) => !s)}
               className={showRaw ? styles.rawToggleActive : styles.rawToggle}
@@ -535,12 +547,17 @@ export default memo(function MessageItem({
           >
             <ChevronRight size={14} />
           </button>
-          {onDeleteMessage && !isGenerating && (
+          {onDeleteMessage && (
             <button
               type="button"
               className={`${styles.branchBtn} ${styles.branchDeleteBtn}`}
               onClick={() => onDeleteMessage(i)}
-              title="Remove current response branch"
+              disabled={isGenerating}
+              title={
+                isGenerating
+                  ? 'Wait for active generation to finish before removing'
+                  : 'Remove current response branch'
+              }
               aria-label="Remove current response branch"
             >
               <Trash2 size={12} />
